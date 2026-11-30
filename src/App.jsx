@@ -298,6 +298,7 @@ function App() {
             {route === 'practice' && activePoem && (
               <PracticeView
                 key={activePoem.id}
+                poemId={activePoem.id}
                 title={activePoem.title}
                 text={activePoem.text}
                 onBack={leavePractice}

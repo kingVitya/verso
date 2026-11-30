@@ -11,7 +11,42 @@ const SESSION_GOAL_SECONDS = 10 * 60
 const MIN_FONT = 12
 const MAX_FONT = 24
 
+// Selected parts per poem: { [poemId]: number[] }
+const SELECTED_PARTS_KEY = 'verso_selected_parts'
+
+function readSelectedPartsMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SELECTED_PARTS_KEY) || '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function loadSelectedParts(poemId) {
+  if (!poemId) return []
+  const saved = readSelectedPartsMap()[poemId]
+  return Array.isArray(saved) ? saved.filter((i) => Number.isInteger(i) && i >= 0) : []
+}
+
+function saveSelectedParts(poemId, indices) {
+  if (!poemId) return
+  try {
+    const map = readSelectedPartsMap()
+    // Only the first part selected is the default — no need to store it
+    if (indices.length === 1 && indices[0] === 0) {
+      delete map[poemId]
+    } else {
+      map[poemId] = [...indices].sort((a, b) => a - b)
+    }
+    localStorage.setItem(SELECTED_PARTS_KEY, JSON.stringify(map))
+  } catch {
+    // Storage unavailable — selection just won't be remembered
+  }
+}
+
 export default function PracticeView({
+  poemId,
   title = '',
   text,
   onBack,
@@ -61,11 +96,53 @@ export default function PracticeView({
     return parts.filter(p => p.trim().length > 0)
   }, [text])
 
-  // One part at a time, or the whole poem ('all')
-  const [activeChunk, setActiveChunk] = useState(0)
-  const displayedText = activeChunk === 'all'
-    ? chunks.join('\n\n')
-    : (chunks[activeChunk] ?? chunks[0] ?? '')
+  // Parts accumulate: tapping "Часть 2" adds it to "Часть 1", tapping a selected
+  // part removes it (at least one always stays). "Весь стих" selects everything;
+  // tapping it again goes back to the first part.
+  const [selectedChunks, setSelectedChunks] = useState(() => {
+    const saved = loadSelectedParts(poemId).filter((i) => i < chunks.length)
+    return new Set(saved.length ? saved : [0])
+  })
+
+  // Remember the chosen parts for this poem, so the next visit opens the same selection
+  useEffect(() => {
+    saveSelectedParts(poemId, [...selectedChunks])
+  }, [poemId, selectedChunks])
+  const sortedSelection = [...selectedChunks].filter((i) => i < chunks.length).sort((a, b) => a - b)
+  const isAllSelected = chunks.length > 0 && sortedSelection.length === chunks.length
+  const displayedText = (sortedSelection.length ? sortedSelection : [0])
+    .map((i) => chunks[i] ?? '')
+    .join('\n\n')
+
+  // Keep the part the user just added (or returned to) visible in the scrollable row
+  const chunkButtonsRef = useRef([])
+  const revealChunkButton = (index) => {
+    chunkButtonsRef.current[index]?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' })
+  }
+
+  const toggleChunk = (index) => {
+    if (!selectedChunks.has(index)) revealChunkButton(index)
+    setSelectedChunks((prev) => {
+      const next = new Set(prev)
+      if (next.has(index)) {
+        if (next.size > 1) next.delete(index)
+      } else {
+        next.add(index)
+      }
+      return next
+    })
+  }
+
+  const toggleAllChunks = () => {
+    if (isAllSelected) revealChunkButton(0)
+    setSelectedChunks(isAllSelected ? new Set([0]) : new Set(chunks.map((_, i) => i)))
+  }
+
+  // The part to suggest next: right after the last selected one, or the first gap
+  const lastSelected = sortedSelection[sortedSelection.length - 1] ?? 0
+  const nextChunk = lastSelected + 1 < chunks.length
+    ? lastSelected + 1
+    : chunks.findIndex((_, i) => !selectedChunks.has(i))
 
   const tabClass = (isActive) => clsx(
     "whitespace-nowrap h-10 px-4 rounded-xl text-sm font-medium transition-colors shrink-0 cursor-pointer",
@@ -139,30 +216,32 @@ export default function PracticeView({
           ))}
         </div>
 
-        {/* Parts: pick one stanza, or the whole poem */}
+        {/* Parts: build up stanza by stanza, or take the whole poem */}
         {chunks.length > 1 && (
-          <div className="flex overflow-x-auto w-full max-w-full hide-scrollbar gap-1 p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-2xl" role="tablist" aria-label="Часть стиха">
-            {chunks.map((_, i) => (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex overflow-x-auto w-full max-w-full hide-scrollbar gap-1 p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-2xl" role="group" aria-label="Части стиха">
+              {chunks.map((_, i) => (
+                <button
+                  key={i}
+                  ref={(el) => { chunkButtonsRef.current[i] = el }}
+                  type="button"
+                  aria-pressed={selectedChunks.has(i)}
+                  onClick={() => toggleChunk(i)}
+                  className={tabClass(selectedChunks.has(i))}
+                >
+                  Часть {i + 1}
+                </button>
+              ))}
               <button
-                key={i}
                 type="button"
-                role="tab"
-                aria-selected={activeChunk === i}
-                onClick={() => setActiveChunk(i)}
-                className={tabClass(activeChunk === i)}
+                aria-pressed={isAllSelected}
+                onClick={toggleAllChunks}
+                className={tabClass(isAllSelected)}
+                title={isAllSelected ? 'Нажмите ещё раз, чтобы вернуться к первой части' : undefined}
               >
-                Часть {i + 1}
+                Весь стих
               </button>
-            ))}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeChunk === 'all'}
-              onClick={() => setActiveChunk('all')}
-              className={tabClass(activeChunk === 'all')}
-            >
-              Весь стих
-            </button>
+            </div>
           </div>
         )}
 
@@ -182,6 +261,17 @@ export default function PracticeView({
             wrapLines={wrapLines}
           />
         </div>
+
+        {chunks.length > 1 && !isAllSelected && nextChunk >= 0 && (
+          <button
+            type="button"
+            onClick={() => toggleChunk(nextChunk)}
+            className="flex items-center justify-center gap-2 h-12 rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-700 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:bg-white hover:border-zinc-400 dark:hover:bg-zinc-900 dark:hover:border-zinc-600 transition-colors cursor-pointer active:scale-[0.99]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Добавить часть {nextChunk + 1}</span>
+          </button>
+        )}
 
         <p className="text-sm text-zinc-600 dark:text-zinc-400 px-1">
           Нажмите на скрытое слово, чтобы подсмотреть его.
