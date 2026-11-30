@@ -5,6 +5,13 @@
 @theme {
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-serif: 'Lora', Georgia, serif;
+
+  /* "Chalkboard green" accent — used only for primary actions */
+  --color-ink: #2f5a46;
+  --color-ink-hover: #244a39;
+  --color-ink-soft: #e7efe9;
+  --color-ink-bright: #9ccbb2;
+  --color-ink-deep: #17291f;
 }
 
 html, body {
@@ -30,6 +37,29 @@ textarea:focus {
   outline: none;
 }
 
+/* Visible keyboard focus everywhere */
+:where(button, [role="button"], a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+/* Poem text scales up on larger screens */
+.poem-text {
+  --poem-scale: 1;
+}
+@media (min-width: 768px) {
+  .poem-text {
+    --poem-scale: 1.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 @keyframes shrinkUnderline {
   from {
     transform: scaleX(1);
@@ -39,3 +69,10 @@ textarea:focus {
   }
 }
 
+
+.hide-scrollbar {
+  scrollbar-width: none;
+}
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}

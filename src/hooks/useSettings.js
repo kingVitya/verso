@@ -43,7 +43,7 @@ export function useSettings() {
     } catch (e) {
       console.error(e)
     }
-    return 15
+    return 18
   })
 
   const [wrapLines, setWrapLinesState] = useState(() => {
@@ -79,7 +79,7 @@ export function useSettings() {
   }
 
   const setFontSize = (val) => {
-    const num = Math.min(24, Math.max(12, parseInt(val, 10) || 15))
+    const num = Math.min(24, Math.max(12, parseInt(val, 10) || 18))
     setFontSizeState(num)
     try {
       localStorage.setItem('verso_font_size', num.toString())

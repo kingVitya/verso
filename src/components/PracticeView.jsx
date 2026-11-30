@@ -1,215 +1,175 @@
-import { useState, useMemo, useEffect, useRef } from 'react'
-import { ArrowLeft, Eraser, Type, Eye, EyeOff, WrapText } from 'lucide-react'
+import { useState, useMemo, useRef, useEffect } from 'react'
+import { ArrowLeft, Eraser, Type, Check, Minus, Plus } from 'lucide-react'
 import clsx from 'clsx'
 import MemorizeText from './MemorizeText'
 import { normalizePoemText } from '../lib/supabase'
+import { pluralRu } from '../lib/format'
 
-export default function PracticeView({ 
-  text, 
-  onBack, 
-  sliderStep = 5, 
+// Spending this long with a poem in one visit counts as a repetition.
+// Only time while the page is actually on screen is counted.
+const SESSION_GOAL_SECONDS = 10 * 60
+const MIN_FONT = 12
+const MAX_FONT = 24
+
+export default function PracticeView({
+  title = '',
+  text,
+  onBack,
+  backLabel = 'Назад',
+  sliderStep = 5,
   revealDuration = 5,
-  fontSize = 15,
+  fontSize = 18,
   setFontSize = () => {},
   wrapLines = true,
-  setWrapLines = () => {},
   onCompleteSession = () => {}
 }) {
   const [sliderValue, setSliderValue] = useState(0)
   const [mode, setMode] = useState('eraser') // 'eraser' | 'first-letters'
-  const hasTrainedRef = useRef(false)
 
-  // Track semantic training: reached at least 70% difficulty during session
+  // Visible time spent on this poem during this visit
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const sessionRecorded = elapsedSeconds >= SESSION_GOAL_SECONDS
+  // Keep the latest callback without restarting the timer on every parent render
+  const onCompleteRef = useRef(onCompleteSession)
   useEffect(() => {
-    if (sliderValue >= 70) {
-      hasTrainedRef.current = true
-    }
-  }, [sliderValue])
+    onCompleteRef.current = onCompleteSession
+  })
 
-  const handleBack = () => {
-    if (hasTrainedRef.current) {
-      onCompleteSession()
-    }
-    onBack()
-  }
+  useEffect(() => {
+    if (sessionRecorded) return
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setElapsedSeconds((s) => s + 1)
+      }
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [sessionRecorded])
 
-  // Split into chunks by double newline
+  useEffect(() => {
+    if (sessionRecorded) {
+      onCompleteRef.current()
+    }
+  }, [sessionRecorded])
+
+  const minutesLeft = Math.ceil((SESSION_GOAL_SECONDS - elapsedSeconds) / 60)
+  const handleBack = onBack
+
+  // Split into stanzas by blank lines
   const chunks = useMemo(() => {
-    // Universal newline normalization (standard \n, \r\n, literal \n, /n line delimiters)
     const normalizedText = normalizePoemText(text)
     const parts = normalizedText.split(/\n\s*\n/)
     return parts.filter(p => p.trim().length > 0)
   }, [text])
 
-  const [activeChunkIndices, setActiveChunkIndices] = useState(new Set([0])) // Set of active chunk indices
+  // One part at a time, or the whole poem ('all')
+  const [activeChunk, setActiveChunk] = useState(0)
+  const displayedText = activeChunk === 'all'
+    ? chunks.join('\n\n')
+    : (chunks[activeChunk] ?? chunks[0] ?? '')
 
-  // Reset active chunk to the first chunk when poem/text changes, while keeping difficulty level
-  const [prevText, setPrevText] = useState(text)
-  if (text !== prevText) {
-    setPrevText(text)
-    setActiveChunkIndices(new Set([0]))
-  }
-  useEffect(() => {
-    hasTrainedRef.current = false
-  }, [text])
-
-  const displayedText = useMemo(() => {
-    // If all selected, or specific selection, join them in order
-    const indices = Array.from(activeChunkIndices).sort((a, b) => a - b)
-    if (indices.length === 0) return ''
-    return indices.map(i => chunks[i]).join('\n\n')
-  }, [chunks, activeChunkIndices])
-
-  const toggleChunk = (index) => {
-    setActiveChunkIndices(prev => {
-      const newSet = new Set(prev)
-      if (newSet.has(index)) {
-        newSet.delete(index)
-        // ensure at least one is selected if possible
-        if (newSet.size === 0 && chunks.length > 0) {
-          newSet.add(0)
-        }
-      } else {
-        newSet.add(index)
-      }
-      return newSet
-    })
-  }
-
-  const selectAllChunks = () => {
-    setActiveChunkIndices(new Set(chunks.map((_, i) => i)))
-  }
-
-  const isAllSelected = activeChunkIndices.size === chunks.length
+  const tabClass = (isActive) => clsx(
+    "whitespace-nowrap h-10 px-4 rounded-xl text-sm font-medium transition-colors shrink-0 cursor-pointer",
+    isActive
+      ? "bg-white text-zinc-900 shadow-sm ring-1 ring-zinc-200 dark:bg-zinc-700 dark:text-white dark:ring-zinc-600"
+      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+  )
 
   return (
     <>
-      <div className="flex flex-col gap-6 md:gap-8 animate-in fade-in duration-300 pb-36 sm:pb-32">
+      <div className="flex flex-col gap-4 pb-44">
 
-        {/* Top Bar: Back, Font Size & Toggle */}
-        <div className="flex flex-col md:flex-row gap-3 md:gap-4 md:items-center justify-between">
-          <div className="flex items-center justify-between w-full md:w-auto gap-3">
+        {/* Top bar: back, poem title, font size */}
+        <div className="flex items-center gap-2 -ml-2">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="shrink-0 flex items-center gap-1.5 h-10 pl-2 pr-3 rounded-xl text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5" />
+            <span className="text-sm font-medium">{backLabel}</span>
+          </button>
+
+          <div className="ml-auto flex items-center bg-zinc-100 dark:bg-zinc-800/80 rounded-xl p-0.5" role="group" aria-label="Размер текста">
             <button
-              onClick={handleBack}
-              className="flex items-center gap-2 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors py-2 cursor-pointer"
+              type="button"
+              onClick={() => setFontSize(Math.max(MIN_FONT, fontSize - 1))}
+              disabled={fontSize <= MIN_FONT}
+              className="w-10 h-9 flex items-center justify-center rounded-lg text-zinc-700 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              aria-label="Уменьшить текст"
             >
-              <ArrowLeft className="w-5 h-5" />
-              <span className="font-medium">Назад</span>
-            </button>
-
-            <div className="flex items-center gap-1.5">
-              {/* Font size quick adjuster */}
-              <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800/80 p-1 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setFontSize(Math.max(12, fontSize - 1))}
-                  disabled={fontSize <= 12}
-                  className="w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-xs font-bold text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer active:scale-95"
-                  title="Уменьшить шрифт"
-                  aria-label="Уменьшить шрифт"
-                >
-                  A-
-                </button>
-                <span className="text-[11px] font-mono font-semibold text-zinc-500 dark:text-zinc-400 px-1 min-w-[26px] text-center select-none">
-                  {fontSize}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFontSize(Math.min(24, fontSize + 1))}
-                  disabled={fontSize >= 24}
-                  className="w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg text-sm font-bold text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer active:scale-95"
-                  title="Увеличить шрифт"
-                  aria-label="Увеличить шрифт"
-                >
-                  A+
-                </button>
-              </div>
-
-              {/* Wrap lines toggle */}
-              <button
-                type="button"
-                onClick={() => setWrapLines(prev => !prev)}
-                className={clsx(
-                  "h-9 px-2 sm:px-2.5 rounded-xl border flex items-center gap-1.5 text-xs font-medium transition-all cursor-pointer active:scale-95",
-                  wrapLines
-                    ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-sm"
-                    : "bg-zinc-100 text-zinc-500 border-zinc-200/80 dark:bg-zinc-800/80 dark:text-zinc-400 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                )}
-                title={wrapLines ? "Перенос строк: включен (нажмите для одной строки со скроллом)" : "Перенос строк: выключен (нажмите для переноса)"}
-                aria-label="Перенос строк"
-              >
-                <WrapText className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{wrapLines ? 'Перенос' : 'В 1 строку'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Mode Toggle (Segmented Control) */}
-          <div className="flex p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-xl w-full md:w-auto">
-            <button
-              onClick={() => setMode('eraser')}
-              className={clsx(
-                "flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-2 rounded-lg text-sm transition-all border",
-                mode === 'eraser'
-                  ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-sm font-semibold"
-                  : "border-transparent text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300"
-              )}
-            >
-              <Eraser className="w-4 h-4" />
-              <span>Ластик</span>
+              <span className="font-serif text-sm">А</span>
+              <Minus className="w-3 h-3" />
             </button>
             <button
-              onClick={() => setMode('first-letters')}
-              className={clsx(
-                "flex-1 md:flex-none flex items-center justify-center gap-2 px-6 py-2 rounded-lg text-sm transition-all border",
-                mode === 'first-letters'
-                  ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-sm font-semibold"
-                  : "border-transparent text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300"
-              )}
+              type="button"
+              onClick={() => setFontSize(Math.min(MAX_FONT, fontSize + 1))}
+              disabled={fontSize >= MAX_FONT}
+              className="w-10 h-9 flex items-center justify-center rounded-lg text-zinc-700 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              aria-label="Увеличить текст"
             >
-              <Type className="w-4 h-4" />
-              <span>Первые буквы</span>
+              <span className="font-serif text-lg leading-none">А</span>
+              <Plus className="w-3 h-3" />
             </button>
           </div>
         </div>
 
-        {/* Parts Navigation */}
+        {title && (
+          <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100 leading-tight px-1">
+            {title}
+          </h2>
+        )}
+
+        {/* Mode: neutral segmented control (accent is reserved for actions) */}
+        <div className="flex p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-2xl" role="tablist" aria-label="Способ скрытия">
+          {[
+            { id: 'eraser', label: 'Скрывать слова', icon: Eraser },
+            { id: 'first-letters', label: 'Первые буквы', icon: Type },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={mode === id}
+              onClick={() => setMode(id)}
+              className={clsx(tabClass(mode === id), "flex-1 flex items-center justify-center gap-2")}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Parts: pick one stanza, or the whole poem */}
         {chunks.length > 1 && (
-          <div 
-            className="flex overflow-x-auto pb-2 w-full max-w-full hide-scrollbar gap-2"
-          >
+          <div className="flex overflow-x-auto w-full max-w-full hide-scrollbar gap-1 p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-2xl" role="tablist" aria-label="Часть стиха">
             {chunks.map((_, i) => (
               <button
                 key={i}
-                onClick={() => toggleChunk(i)}
-                className={clsx(
-                  "whitespace-nowrap px-4 py-2 rounded-xl text-sm font-medium transition-all active:scale-95 border shrink-0",
-                  activeChunkIndices.has(i)
-                    ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100"
-                    : "bg-zinc-100 text-zinc-600 border-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
-                )}
+                type="button"
+                role="tab"
+                aria-selected={activeChunk === i}
+                onClick={() => setActiveChunk(i)}
+                className={tabClass(activeChunk === i)}
               >
                 Часть {i + 1}
               </button>
             ))}
             <button
-              onClick={selectAllChunks}
-              className={clsx(
-                "whitespace-nowrap px-4 py-2 rounded-xl text-sm font-medium transition-all active:scale-95 border ml-1 shrink-0",
-                isAllSelected
-                  ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100"
-                  : "bg-zinc-100 text-zinc-600 border-zinc-100 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
-              )}
+              type="button"
+              role="tab"
+              aria-selected={activeChunk === 'all'}
+              onClick={() => setActiveChunk('all')}
+              className={tabClass(activeChunk === 'all')}
             >
-              Выбрать все
+              Весь стих
             </button>
           </div>
         )}
 
-        {/* Main Text Area */}
-        <div 
+        {/* Poem */}
+        <div
           className={clsx(
-            "bg-white dark:bg-zinc-900 rounded-3xl p-4 sm:p-6 md:p-8 border border-zinc-200/80 dark:border-zinc-800 shadow-sm min-h-[40vh] font-serif leading-relaxed",
+            "bg-white dark:bg-zinc-900 rounded-3xl px-5 py-6 sm:px-8 sm:py-8 border border-zinc-200/80 dark:border-zinc-800 font-serif",
             wrapLines ? "overflow-x-hidden" : "overflow-x-auto"
           )}
         >
@@ -222,43 +182,62 @@ export default function PracticeView({
             wrapLines={wrapLines}
           />
         </div>
+
+        <p className="text-sm text-zinc-600 dark:text-zinc-400 px-1">
+          Нажмите на скрытое слово, чтобы подсмотреть его.
+        </p>
       </div>
 
-      {/* Fixed Bottom Slider */}
-      <div className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200/80 dark:border-zinc-800/80 p-3.5 md:p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] z-30 shadow-lg">
-        <div className="max-w-2xl mx-auto flex flex-col gap-2.5">
-          <div className="flex justify-between items-center px-1">
-            <span className="text-xs md:text-sm font-medium text-zinc-600 dark:text-zinc-400">Скрыто</span>
-            <div className="flex gap-2">
-              <button 
-                onClick={() => setSliderValue(prev => Math.max(0, prev - sliderStep))}
-                className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-900 dark:text-white rounded-lg text-xs md:text-sm font-medium transition-colors active:scale-95 cursor-pointer"
-              >
-                -{sliderStep}%
-              </button>
-              <button 
-                onClick={() => setSliderValue(prev => Math.min(100, prev + sliderStep))}
-                className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-900 dark:text-white rounded-lg text-xs md:text-sm font-medium transition-colors active:scale-95 cursor-pointer"
-              >
-                +{sliderStep}%
-              </button>
-            </div>
+      {/* Bottom panel: how much is hidden, and finishing the repetition */}
+      <div className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200/80 dark:border-zinc-800/80 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] z-30">
+        <div className="max-w-2xl mx-auto flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSliderValue(prev => Math.max(0, prev - sliderStep))}
+              disabled={sliderValue <= 0}
+              aria-label={`Показать больше на ${sliderStep}%`}
+              className="w-10 h-10 shrink-0 flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-900 dark:text-white rounded-xl transition-colors active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <label className="flex-1 flex flex-col gap-1 min-w-0">
+              <span className="flex justify-between text-xs text-zinc-600 dark:text-zinc-400">
+                <span>Скрыто</span>
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">{sliderValue}%</span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={sliderValue}
+                onChange={(e) => setSliderValue(Number(e.target.value))}
+                className="w-full h-2 rounded-lg cursor-pointer accent-ink dark:accent-ink-bright touch-none"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setSliderValue(prev => Math.min(100, prev + sliderStep))}
+              disabled={sliderValue >= 100}
+              aria-label={`Скрыть ещё ${sliderStep}%`}
+              className="w-10 h-10 shrink-0 flex items-center justify-center bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-900 dark:text-white rounded-xl transition-colors active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
           </div>
-          <div className="flex items-center gap-3 w-full pt-1">
-            <Eye className="w-4 h-4 text-zinc-400 shrink-0" />
-            <input
-              type="range"
-              min="0"
-              max="100"
-              value={sliderValue}
-              onChange={(e) => setSliderValue(Number(e.target.value))}
-              className="w-full h-2 bg-zinc-200 dark:bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-zinc-900 dark:accent-zinc-100 transition-all touch-none"
-            />
-            <EyeOff className="w-4 h-4 text-zinc-400 shrink-0" />
-            <span className="bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-2.5 py-0.5 rounded-full text-xs font-semibold min-w-[3.25rem] text-center shrink-0 ml-1">
-              {sliderValue}%
-            </span>
-          </div>
+
+          <p className="flex items-center justify-center gap-1.5 text-center text-sm text-zinc-600 dark:text-zinc-400">
+            {sessionRecorded ? (
+              <>
+                <Check className="w-4 h-4 text-ink dark:text-ink-bright" />
+                <span>Повтор засчитан</span>
+              </>
+            ) : (
+              <span>
+                Повтор засчитается через {minutesLeft} {pluralRu(minutesLeft, ['минуту', 'минуты', 'минут'])} занятий
+              </span>
+            )}
+          </p>
         </div>
       </div>
     </>

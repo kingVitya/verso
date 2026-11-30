@@ -1,30 +1,37 @@
 import { useState, useEffect, useMemo } from 'react'
-import { 
-  Search, 
-  X, 
-  BookOpen, 
-  Play, 
-  Plus, 
-  Check, 
-  RefreshCw, 
-  ChevronLeft, 
-  ChevronRight, 
-  ChevronDown, 
-  Tag, 
-  Flame,
-  ArrowUpDown
+import {
+  Search,
+  X,
+  BookOpen,
+  Play,
+  Plus,
+  Check,
+  RefreshCw,
+  ChevronDown,
+  Loader2,
 } from 'lucide-react'
 import clsx from 'clsx'
 import { fetchCatalogPoems, fetchCatalogMetadata } from '../lib/supabase'
-import { 
-  generateCatalogCacheKey, 
-  getCachedCatalogPage, 
-  setCachedCatalogPage, 
-  getCachedCatalogMetadata, 
-  setCachedCatalogMetadata, 
-  clearCatalogCache 
+import {
+  generateCatalogCacheKey,
+  getCachedCatalogPage,
+  setCachedCatalogPage,
+  getCachedCatalogMetadata,
+  setCachedCatalogMetadata,
+  clearCatalogCache
 } from '../lib/catalogCache'
 import { poemTextSignature } from '../lib/poemSignature'
+import { pluralRu } from '../lib/format'
+
+const PAGE_SIZE = 20
+const AUTHOR_LIST_LIMIT = 200
+
+const SORT_OPTIONS = [
+  { id: 'popularity', label: 'Популярные' },
+  { id: 'newest', label: 'Новые' },
+  { id: 'author', label: 'По автору' },
+  { id: 'title', label: 'По названию' },
+]
 
 const normalizeTitleForMatch = (title) => {
   return (title || '')
@@ -32,31 +39,101 @@ const normalizeTitleForMatch = (title) => {
     .replace(/[^a-zа-яё0-9]/gi, '')
 }
 
-function getPageNumbers(currentPage, totalPages) {
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, i) => i + 1)
-  }
-  const pages = [1]
-  if (currentPage > 3) {
-    pages.push('...')
-  }
-  const start = Math.max(2, currentPage - 1)
-  const end = Math.min(totalPages - 1, currentPage + 1)
-  for (let i = start; i <= end; i++) {
-    pages.push(i)
-  }
-  if (currentPage < totalPages - 2) {
-    pages.push('...')
-  }
-  pages.push(totalPages)
-  return pages
+const EMPTY_METADATA = {
+  sortedAuthors: [],
+  counts: {},
+  topAuthors: [],
+  tags: [],
+  totalCount: 0,
+}
+
+function AuthorPicker({ authors, counts, totalCount, selected, onSelect, onClose }) {
+  const [query, setQuery] = useState('')
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = q ? authors.filter((a) => a.toLowerCase().includes(q)) : authors
+    return list.slice(0, AUTHOR_LIST_LIMIT)
+  }, [authors, query])
+
+  const rowClass = (isActive) => clsx(
+    "w-full flex items-center justify-between gap-3 h-12 px-3 rounded-xl text-left text-[15px] cursor-pointer transition-colors",
+    isActive
+      ? "bg-ink-soft text-ink dark:bg-ink-deep dark:text-ink-bright font-semibold"
+      : "text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+  )
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 sm:p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Выбор автора"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-md max-h-[85vh] flex flex-col bg-white dark:bg-zinc-900 rounded-t-3xl sm:rounded-3xl shadow-xl"
+      >
+        <div className="p-4 pb-2 flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+            <input
+              type="search"
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Найти автора"
+              className="w-full h-11 pl-10 pr-3 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-[15px] outline-none placeholder:text-zinc-500 dark:text-zinc-100"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрыть"
+            className="w-11 h-11 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto px-2 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+          {!query && (
+            <button type="button" onClick={() => onSelect('all')} className={rowClass(selected === 'all')}>
+              <span>Все авторы</span>
+              {totalCount > 0 && <span className="text-sm text-zinc-500 tabular-nums">{totalCount}</span>}
+            </button>
+          )}
+          {matches.map((author) => (
+            <button key={author} type="button" onClick={() => onSelect(author)} className={rowClass(selected === author)}>
+              <span className="truncate">{author}</span>
+              <span className="text-sm text-zinc-500 tabular-nums shrink-0">{counts[author] || 0}</span>
+            </button>
+          ))}
+          {authors.length === 0 ? (
+            <p className="px-3 py-6 flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Загружаем список авторов…</span>
+            </p>
+          ) : matches.length === 0 && (
+            <p className="px-3 py-6 text-center text-sm text-zinc-600 dark:text-zinc-400">
+              Такого автора нет в каталоге
+            </p>
+          )}
+          {matches.length === AUTHOR_LIST_LIMIT && (
+            <p className="px-3 py-3 text-center text-xs text-zinc-500">
+              Показаны первые {AUTHOR_LIST_LIMIT}. Уточните поиск, чтобы найти остальных.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export default function CatalogView({ onPractice, onAddToLibrary, userPoems = [] }) {
   const [poems, setPoems] = useState([])
   const [totalCount, setTotalCount] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [isAuthorPickerOpen, setIsAuthorPickerOpen] = useState(false)
 
   // Filters and pagination state
   const [searchQuery, setSearchQuery] = useState('')
@@ -65,10 +142,9 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   const [selectedTag, setSelectedTagState] = useState('all')
   const [sortBy, setSortByState] = useState('popularity')
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSizeState] = useState(12)
 
-  // Any filter change jumps back to page 1 in the same render as the filter
-  // update. (Doing it in an effect fired one wasted request for the old page.)
+  // Any filter change starts from the first page again, in the same render
+  // as the filter update (an effect would fire one wasted request).
   const setSelectedAuthor = (value) => {
     setSelectedAuthorState(value)
     setPage(1)
@@ -81,20 +157,9 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     setSortByState(value)
     setPage(1)
   }
-  const setPageSize = (value) => {
-    setPageSizeState(value)
-    setPage(1)
-  }
 
-  // Metadata: unique authors and tags
   // Initialized straight from the session cache so a revisit renders instantly
-  const [metadata, setMetadata] = useState(() => getCachedCatalogMetadata() || {
-    sortedAuthors: [],
-    counts: {},
-    topAuthors: [],
-    tags: [],
-    totalCount: 0,
-  })
+  const [metadata, setMetadata] = useState(() => getCachedCatalogMetadata() || EMPTY_METADATA)
 
   // Debounce search input by 300ms
   useEffect(() => {
@@ -108,7 +173,6 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     return () => clearTimeout(timer)
   }, [searchQuery, debouncedQuery])
 
-  // Load catalog metadata (authors and tags) on mount (cached in session/memory)
   const loadMetadata = async () => {
     try {
       const data = await fetchCatalogMetadata()
@@ -126,47 +190,39 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     if (!getCachedCatalogMetadata()) {
       loadMetadata()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Load active page of poems with Cache-First strategy
+  // Load a page (cache first). Page 1 replaces the list, later pages append ("Показать ещё").
   useEffect(() => {
     let isCancelled = false
+    const filters = {
+      page,
+      pageSize: PAGE_SIZE,
+      searchQuery: debouncedQuery,
+      selectedAuthor,
+      selectedTag,
+      sortBy,
+    }
+
+    const apply = (result) => {
+      setPoems((prev) => (page === 1 ? result.poems : [...prev, ...result.poems]))
+      setTotalCount(result.totalCount)
+    }
 
     const loadPage = async () => {
-      const cacheKey = generateCatalogCacheKey({
-        page,
-        pageSize,
-        searchQuery: debouncedQuery,
-        selectedAuthor,
-        selectedTag,
-        sortBy,
-      })
-
-      // 1. Check local cache first: if already downloaded, serve immediately with 0 network requests
+      const cacheKey = generateCatalogCacheKey(filters)
       const cached = getCachedCatalogPage(cacheKey)
       if (cached) {
-        setPoems(cached.poems)
-        setTotalCount(cached.totalCount)
+        apply(cached)
         setLoading(false)
         return
       }
 
-      // 2. Fetch from Supabase with server pagination and filtering
       setLoading(true)
       try {
-        const result = await fetchCatalogPoems({
-          page,
-          pageSize,
-          searchQuery: debouncedQuery,
-          selectedAuthor,
-          selectedTag,
-          sortBy,
-        })
-
+        const result = await fetchCatalogPoems(filters)
         if (!isCancelled) {
-          setPoems(result.poems)
-          setTotalCount(result.totalCount)
+          apply(result)
           // Don't cache empty pages: they may be a transient network error
           if (result.poems.length > 0) {
             setCachedCatalogPage(cacheKey, result)
@@ -184,35 +240,13 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     return () => {
       isCancelled = true
     }
-  }, [page, pageSize, debouncedQuery, selectedAuthor, selectedTag, sortBy])
+  }, [page, debouncedQuery, selectedAuthor, selectedTag, sortBy, reloadKey])
 
-  // Force refresh: clear local cache and re-fetch both metadata and current page
-  const handleForceRefresh = async () => {
-    setRefreshing(true)
+  const handleRetry = () => {
     clearCatalogCache()
-    await loadMetadata()
-    const result = await fetchCatalogPoems({
-      page,
-      pageSize,
-      searchQuery: debouncedQuery,
-      selectedAuthor,
-      selectedTag,
-      sortBy,
-    })
-    const cacheKey = generateCatalogCacheKey({
-      page,
-      pageSize,
-      searchQuery: debouncedQuery,
-      selectedAuthor,
-      selectedTag,
-      sortBy,
-    })
-    if (result.poems.length > 0) {
-      setCachedCatalogPage(cacheKey, result)
-    }
-    setPoems(result.poems)
-    setTotalCount(result.totalCount)
-    setRefreshing(false)
+    loadMetadata()
+    setPage(1)
+    setReloadKey((k) => k + 1)
   }
 
   // Derive library presence from userPoems
@@ -235,243 +269,115 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     if (textNorm && userLibraryFingerprints.textSet.has(textNorm)) {
       return true
     }
-
     const fullTitleNorm = normalizeTitleForMatch(`${poem.author} ${poem.title}`)
-    if (fullTitleNorm && userLibraryFingerprints.titleSet.has(fullTitleNorm)) {
-      return true
-    }
-
-    const titleNorm = normalizeTitleForMatch(poem.title)
-    if (titleNorm && userLibraryFingerprints.titleSet.has(titleNorm)) {
-      return true
-    }
-
-    return false
+    return Boolean(fullTitleNorm && userLibraryFingerprints.titleSet.has(fullTitleNorm))
   }
 
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize))
-  const safeCurrentPage = Math.min(page, totalPages)
-  const startIndex = (safeCurrentPage - 1) * pageSize
-  const endIndex = Math.min(startIndex + pageSize, totalCount)
+  const toLibraryPoem = (poem) => ({
+    title: `${poem.author} — ${poem.title}`,
+    text: poem.text,
+  })
 
-  const handlePageChange = (newPage) => {
-    if (newPage < 1 || newPage > totalPages || newPage === safeCurrentPage) return
-    setPage(newPage)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
-
-  const handleAdd = (poem) => {
-    onAddToLibrary({
-      title: `${poem.author} - ${poem.title}`,
-      text: poem.text,
-    })
-  }
-
-  const handlePractice = (poem) => {
-    onPractice({
-      title: `${poem.author} - ${poem.title}`,
-      text: poem.text,
-    })
-  }
-
-  const hasActiveFilters = searchQuery !== '' || selectedAuthor !== 'all' || selectedTag !== 'all' || sortBy !== 'popularity'
+  const hasActiveFilters = debouncedQuery !== '' || selectedAuthor !== 'all' || selectedTag !== 'all'
+  const hasMore = poems.length < totalCount
+  const isFirstPageLoading = loading && page === 1
 
   const resetFilters = () => {
     setSearchQuery('')
+    setDebouncedQuery('')
     setSelectedAuthor('all')
     setSelectedTag('all')
-    setSortBy('popularity')
   }
 
+  const chipClass = (isActive) => clsx(
+    "whitespace-nowrap h-9 px-3.5 rounded-xl text-sm font-medium transition-colors cursor-pointer shrink-0 border",
+    isActive
+      ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100"
+      : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:bg-zinc-800"
+  )
+
   return (
-    <div className="flex flex-col gap-6 animate-in fade-in duration-300">
-      {/* Search and Filters Header */}
-      <div className="flex flex-col gap-3">
-        {/* Search Bar with Sort and Refresh Controls */}
-        <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-          <div className="relative flex-1">
-            <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по автору, названию, строчке или тегу..."
-              className="w-full pl-10.5 pr-10 py-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-sm focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition-all placeholder:text-zinc-400 dark:text-zinc-100 shadow-xs"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer"
-                title="Очистить поиск"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
+    <div className="flex flex-col gap-4">
+      <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100 px-1">
+        Каталог
+      </h2>
 
-          <div className="flex gap-2 items-center shrink-0">
-            {/* Sort Selector */}
-            <div className="relative inline-flex items-center flex-1 sm:flex-none">
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className="appearance-none w-full sm:w-auto pl-8 pr-8 py-3 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 text-xs font-semibold text-zinc-700 dark:text-zinc-200 outline-none cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors shadow-xs"
-                title="Сортировка стихов"
-              >
-                <option value="popularity">🔥 По популярности</option>
-                <option value="newest">🆕 Новые (последние добавленные)</option>
-                <option value="author">👤 По автору (А–Я)</option>
-                <option value="title">🔤 По названию (А–Я)</option>
-              </select>
-              <ArrowUpDown className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 absolute right-2.5 pointer-events-none" />
-            </div>
-
+      {/* Search and filters */}
+      <div className="flex flex-col gap-2.5">
+        <div className="relative">
+          <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Автор, название или строчка"
+            aria-label="Поиск по каталогу"
+            className="w-full h-12 pl-11 pr-11 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-base focus:border-ink dark:focus:border-ink-bright outline-none transition-colors placeholder:text-zinc-500 dark:text-zinc-100"
+          />
+          {searchQuery && (
             <button
-              onClick={handleForceRefresh}
-              disabled={refreshing}
-              className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all cursor-pointer shrink-0 shadow-xs active:scale-95"
-              title="Обновить каталог из Supabase"
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+              aria-label="Очистить поиск"
             >
-              <RefreshCw className={clsx("w-5 h-5", refreshing && "animate-spin text-zinc-900 dark:text-zinc-100")} />
+              <X className="w-4 h-4" />
             </button>
+          )}
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setIsAuthorPickerOpen(true)}
+            className={clsx(
+              "flex-1 min-w-0 flex items-center justify-between gap-2 h-11 px-3.5 rounded-xl border text-sm cursor-pointer transition-colors",
+              selectedAuthor !== 'all'
+                ? "bg-ink-soft border-ink/30 text-ink dark:bg-ink-deep dark:border-ink-bright/30 dark:text-ink-bright font-semibold"
+                : "bg-white border-zinc-200 text-zinc-800 hover:bg-zinc-50 dark:bg-zinc-900 dark:border-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            )}
+          >
+            <span className="truncate">{selectedAuthor === 'all' ? 'Все авторы' : selectedAuthor}</span>
+            <ChevronDown className="w-4 h-4 shrink-0 opacity-70" />
+          </button>
+
+          <div className="relative flex-1 min-w-0">
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Сортировка"
+              className="appearance-none w-full h-11 pl-3.5 pr-9 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-800 dark:text-zinc-200 outline-none cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors truncate"
+            >
+              {SORT_OPTIONS.map((o) => (
+                <option key={o.id} value={o.id}>{o.label}</option>
+              ))}
+            </select>
+            <ChevronDown className="w-4 h-4 text-zinc-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
         </div>
 
-        {/* Authors Row: Quick Chips + Full Dropdown Selector */}
-        {metadata.sortedAuthors.length > 0 && (
-          <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-            {/* Quick chips container */}
-            <div
-              className="flex items-center overflow-x-auto pb-1 gap-2 hide-scrollbar flex-1"
-            >
-              <button
-                onClick={() => setSelectedAuthor('all')}
-                className={clsx(
-                  "whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all cursor-pointer shrink-0 border",
-                  selectedAuthor === 'all'
-                    ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100"
-                    : "bg-white text-zinc-600 border-zinc-200/80 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:bg-zinc-800"
-                )}
-              >
-                Все авторы ({metadata.totalCount || totalCount})
-              </button>
-
-              {metadata.topAuthors.map((author) => (
-                <button
-                  key={author}
-                  onClick={() => setSelectedAuthor(author)}
-                  className={clsx(
-                    "whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-medium transition-all cursor-pointer shrink-0 border",
-                    selectedAuthor === author
-                      ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100"
-                      : "bg-white text-zinc-600 border-zinc-200/80 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:bg-zinc-800"
-                  )}
-                >
-                  {author} ({metadata.counts[author] || 0})
-                </button>
-              ))}
-
-              {/* If active author is not in top authors, show it as an active chip */}
-              {selectedAuthor !== 'all' && !metadata.topAuthors.includes(selectedAuthor) && (
-                <button
-                  onClick={() => setSelectedAuthor(selectedAuthor)}
-                  className="whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shrink-0 border cursor-pointer"
-                >
-                  {selectedAuthor} ({metadata.counts[selectedAuthor] || 1})
-                </button>
-              )}
-            </div>
-
-
-          </div>
-        )}
-
-        {/* Tags Row */}
         {metadata.tags.length > 0 && (
-          <div
-            className="flex items-center overflow-x-auto pb-1 gap-1.5 hide-scrollbar"
-          >
-            <span className="text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider mr-1 shrink-0 flex items-center gap-1">
-              <Tag className="w-3 h-3" />
-              Тема:
-            </span>
-
-            <button
-              onClick={() => setSelectedTag('all')}
-              className={clsx(
-                "whitespace-nowrap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0",
-                selectedTag === 'all'
-                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                  : "bg-zinc-100 hover:bg-zinc-200 text-zinc-600 dark:bg-zinc-800/80 dark:hover:bg-zinc-800 dark:text-zinc-300"
-              )}
-            >
+          <div className="flex items-center overflow-x-auto gap-2 hide-scrollbar -mx-4 px-4" role="group" aria-label="Темы">
+            <button type="button" onClick={() => setSelectedTag('all')} className={chipClass(selectedTag === 'all')}>
               Все темы
             </button>
-
             {metadata.tags.map((tag) => (
-              <button
-                key={tag}
-                onClick={() => setSelectedTag(tag)}
-                className={clsx(
-                  "whitespace-nowrap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0",
-                  selectedTag === tag
-                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                    : "bg-zinc-100 hover:bg-zinc-200 text-zinc-600 dark:bg-zinc-800/80 dark:hover:bg-zinc-800 dark:text-zinc-300"
-                )}
-              >
-                #{tag}
+              <button key={tag} type="button" onClick={() => setSelectedTag(tag)} className={chipClass(selectedTag === tag)}>
+                {tag}
               </button>
             ))}
           </div>
         )}
 
-        {/* Active Filters Summary & Reset */}
-        {hasActiveFilters && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 pb-1 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
-              <span>Найдено: <strong className="text-zinc-800 dark:text-zinc-200 font-semibold">{totalCount}</strong></span>
-              {selectedAuthor !== 'all' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200">
-                  {selectedAuthor}
-                  <X 
-                    className="w-3 h-3 cursor-pointer hover:text-red-500" 
-                    onClick={() => setSelectedAuthor('all')} 
-                  />
-                </span>
-              )}
-              {selectedTag !== 'all' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200">
-                  #{selectedTag}
-                  <X 
-                    className="w-3 h-3 cursor-pointer hover:text-red-500" 
-                    onClick={() => setSelectedTag('all')} 
-                  />
-                </span>
-              )}
-              {searchQuery && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200">
-                  «{searchQuery}»
-                  <X 
-                    className="w-3 h-3 cursor-pointer hover:text-red-500" 
-                    onClick={() => setSearchQuery('')} 
-                  />
-                </span>
-              )}
-              {sortBy !== 'popularity' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200">
-                  {sortBy === 'author' ? 'По автору' : sortBy === 'newest' ? 'Новые' : 'По названию'}
-                  <X 
-                    className="w-3 h-3 cursor-pointer hover:text-red-500" 
-                    onClick={() => setSortBy('popularity')} 
-                  />
-                </span>
-              )}
-            </div>
-
+        {hasActiveFilters && !isFirstPageLoading && (
+          <div className="flex items-center justify-between gap-2 px-1 text-sm">
+            <span className="text-zinc-600 dark:text-zinc-400">
+              Найдено {totalCount} {pluralRu(totalCount, ['стих', 'стиха', 'стихов'])}
+            </span>
             <button
+              type="button"
               onClick={resetFilters}
-              className="text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 font-medium cursor-pointer underline underline-offset-2"
+              className="h-9 px-2 -mr-2 rounded-lg text-ink dark:text-ink-bright font-medium hover:bg-ink-soft dark:hover:bg-ink-deep cursor-pointer"
             >
               Сбросить фильтры
             </button>
@@ -479,223 +385,129 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
         )}
       </div>
 
-      {/* Loading state */}
-      {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {isFirstPageLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" aria-busy="true" aria-label="Загрузка">
           {[1, 2, 3, 4].map((i) => (
             <div
               key={i}
-              className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-5 flex flex-col gap-3 animate-pulse"
+              className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-4 flex flex-col gap-2.5 animate-pulse"
             >
               <div className="h-3 bg-zinc-200 dark:bg-zinc-800 rounded w-1/3" />
               <div className="h-5 bg-zinc-200 dark:bg-zinc-800 rounded w-2/3" />
-              <div className="space-y-2 pt-2">
-                <div className="h-3 bg-zinc-100 dark:bg-zinc-800/60 rounded" />
-                <div className="h-3 bg-zinc-100 dark:bg-zinc-800/60 rounded w-5/6" />
-                <div className="h-3 bg-zinc-100 dark:bg-zinc-800/60 rounded w-4/6" />
-              </div>
+              <div className="h-3 bg-zinc-100 dark:bg-zinc-800/60 rounded w-5/6" />
             </div>
           ))}
         </div>
       ) : poems.length === 0 ? (
-        <div className="text-center text-zinc-500 dark:text-zinc-400 py-16 flex flex-col items-center gap-3">
-          <BookOpen className="w-12 h-12 opacity-20" />
-          <p className="font-medium text-base">
-            {hasActiveFilters ? 'Ничего не найдено' : 'Каталог пуст'}
+        <div className="text-center py-14 flex flex-col items-center gap-2 px-4">
+          <BookOpen className="w-10 h-10 text-zinc-300 dark:text-zinc-700 mb-1" strokeWidth={1.5} />
+          <p className="font-medium text-zinc-900 dark:text-zinc-100">
+            {hasActiveFilters ? 'Ничего не нашлось' : 'Каталог не загрузился'}
           </p>
-          <p className="text-xs text-zinc-400 dark:text-zinc-500 max-w-xs">
+          <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-xs">
             {hasActiveFilters
-              ? 'Попробуйте изменить поисковый запрос, автора или сбросить фильтры'
-              : 'Стихи ещё не добавлены в таблицу catalog_poems в Supabase'}
+              ? 'Проверьте написание или уберите часть фильтров.'
+              : 'Проверьте подключение к интернету и попробуйте ещё раз.'}
           </p>
-          {hasActiveFilters ? (
-            <button
-              onClick={resetFilters}
-              className="mt-2 px-3.5 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-medium hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
-            >
-              Сбросить все фильтры
-            </button>
-          ) : (
-            <button
-              onClick={handleForceRefresh}
-              className="mt-2 flex items-center gap-1.5 px-3.5 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-medium hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Обновить</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={hasActiveFilters ? resetFilters : handleRetry}
+            className="mt-3 flex items-center gap-2 h-11 px-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 rounded-xl text-sm font-medium hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          >
+            {hasActiveFilters ? (
+              <span>Сбросить фильтры</span>
+            ) : (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                <span>Попробовать снова</span>
+              </>
+            )}
+          </button>
         </div>
       ) : (
         <>
-          {/* Poems Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ul className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {poems.map((poem) => {
               const isAlreadyAdded = checkIsAlreadyAdded(poem)
+              const firstLines = (poem.text || '').split('\n').filter(Boolean).slice(0, 2).join('\n')
 
               return (
-                <div
+                <li
                   key={poem.id}
-                  className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-5 flex flex-col gap-3 shadow-xs hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+                  className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-4 flex flex-col gap-3"
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider block truncate">
-                        {poem.author}
-                      </span>
-                      {poem.popularity >= 900 && (
-                        <span 
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md border border-amber-200/60 dark:border-amber-800/40 shrink-0 select-none"
-                          title="Шедевр классики / Топ популярности"
-                        >
-                          <Flame className="w-3 h-3 fill-amber-500 text-amber-500" />
-                          <span>Топ</span>
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="font-bold text-zinc-900 dark:text-zinc-100 text-lg leading-snug mt-0.5">
+                  <div className="min-w-0">
+                    <p className="text-sm text-zinc-600 dark:text-zinc-400 truncate">{poem.author}</p>
+                    <h3 className="font-serif text-lg font-semibold text-zinc-900 dark:text-zinc-100 leading-snug line-clamp-2">
                       {poem.title}
                     </h3>
+                    <p className="mt-1 text-[15px] text-zinc-600 dark:text-zinc-400 line-clamp-2 leading-relaxed font-serif whitespace-pre-line">
+                      {firstLines}
+                    </p>
                   </div>
 
-                  <p className="text-sm text-zinc-500 dark:text-zinc-400 line-clamp-3 leading-relaxed font-serif whitespace-pre-line">
-                    {poem.text}
-                  </p>
-
-                  {Array.isArray(poem.tags) && poem.tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {poem.tags.map((tag) => (
-                        <button
-                          type="button"
-                          key={tag}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setSelectedTag(tag)
-                          }}
-                          className={clsx(
-                            "text-[10px] rounded-md px-2 py-0.5 font-medium transition-colors cursor-pointer",
-                            selectedTag === tag
-                              ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                              : "bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800/80 dark:hover:bg-zinc-700 text-zinc-500 dark:text-zinc-400"
-                          )}
-                          title={`Показать все стихи с тегом #${tag}`}
-                        >
-                          #{tag}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="mt-auto pt-4 flex items-center gap-2 border-t border-zinc-100 dark:border-zinc-800/50">
+                  <div className="mt-auto flex items-center gap-2">
                     <button
-                      onClick={() => handlePractice(poem)}
-                      className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-white text-white dark:text-zinc-900 rounded-xl font-semibold text-xs transition-all active:scale-[0.98] cursor-pointer shadow-xs"
+                      type="button"
+                      onClick={() => onPractice(toLibraryPoem(poem))}
+                      className="flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl text-sm font-semibold text-ink dark:text-ink-bright bg-ink-soft dark:bg-ink-deep hover:brightness-95 dark:hover:brightness-125 transition cursor-pointer active:scale-95"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Учить</span>
                     </button>
 
-                    <button
-                      onClick={() => handleAdd(poem)}
-                      disabled={isAlreadyAdded}
-                      className={clsx(
-                        "flex items-center justify-center gap-1.5 py-2.5 px-3.5 rounded-xl font-medium text-xs transition-all select-none",
-                        isAlreadyAdded
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40 cursor-default opacity-90"
-                          : "bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 cursor-pointer active:scale-[0.98]"
-                      )}
-                    >
-                      {isAlreadyAdded ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 stroke-[2.5]" />
-                          <span>В библиотеке</span>
-                        </>
-                      ) : (
-                        <>
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Добавить</span>
-                        </>
-                      )}
-                    </button>
+                    {isAlreadyAdded ? (
+                      <span className="flex items-center gap-1.5 h-10 px-2 text-sm text-zinc-600 dark:text-zinc-400">
+                        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                        <span>В моих стихах</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onAddToLibrary(toLibraryPoem(poem))}
+                        className="flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors active:scale-95"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>В мои стихи</span>
+                      </button>
+                    )}
                   </div>
-                </div>
+                </li>
               )
             })}
+          </ul>
+
+          <div className="flex flex-col items-center gap-2 pt-2">
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Показано {poems.length} из {totalCount}
+            </p>
+            {hasMore && (
+              <button
+                type="button"
+                onClick={() => setPage((p) => p + 1)}
+                disabled={loading}
+                className="flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:cursor-wait"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{loading ? 'Загружаем…' : 'Показать ещё'}</span>
+              </button>
+            )}
           </div>
-
-          {/* Pagination Controls */}
-          {totalPages > 1 && (
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-6 pb-2 border-t border-zinc-200/80 dark:border-zinc-800">
-              <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                Показано <span className="font-semibold text-zinc-800 dark:text-zinc-200">{startIndex + 1}–{endIndex}</span> из <span className="font-semibold text-zinc-800 dark:text-zinc-200">{totalCount}</span> стихов
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap justify-center">
-                <button
-                  onClick={() => handlePageChange(safeCurrentPage - 1)}
-                  disabled={safeCurrentPage === 1}
-                  className="p-2 rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-800"
-                  title="Предыдущая страница"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-
-                {getPageNumbers(safeCurrentPage, totalPages).map((p, idx) => {
-                  if (p === '...') {
-                    return (
-                      <span key={`dots-${idx}`} className="px-1.5 text-xs text-zinc-400 select-none">
-                        …
-                      </span>
-                    )
-                  }
-                  return (
-                    <button
-                      key={p}
-                      onClick={() => handlePageChange(p)}
-                      className={clsx(
-                        "min-w-[34px] h-8.5 px-2 rounded-xl text-xs font-semibold transition-all cursor-pointer border",
-                        safeCurrentPage === p
-                          ? "bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-xs"
-                          : "bg-white text-zinc-700 border-zinc-200/80 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800 dark:hover:bg-zinc-800"
-                      )}
-                    >
-                      {p}
-                    </button>
-                  )
-                })}
-
-                <button
-                  onClick={() => handlePageChange(safeCurrentPage + 1)}
-                  disabled={safeCurrentPage === totalPages}
-                  className="p-2 rounded-xl text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-800"
-                  title="Следующая страница"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Items per page selector */}
-              <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-                <span>По:</span>
-                <div className="flex gap-1 bg-zinc-100 dark:bg-zinc-800/60 p-0.5 rounded-lg">
-                  {[12, 24, 48].map((size) => (
-                    <button
-                      key={size}
-                      onClick={() => setPageSize(size)}
-                      className={clsx(
-                        "px-2 py-0.5 rounded-md text-xs font-medium transition-colors cursor-pointer",
-                        pageSize === size
-                          ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-xs"
-                          : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
-                      )}
-                    >
-                      {size}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
         </>
+      )}
+
+      {isAuthorPickerOpen && (
+        <AuthorPicker
+          authors={metadata.sortedAuthors}
+          counts={metadata.counts}
+          totalCount={metadata.totalCount}
+          selected={selectedAuthor}
+          onSelect={(author) => {
+            setSelectedAuthor(author)
+            setIsAuthorPickerOpen(false)
+          }}
+          onClose={() => setIsAuthorPickerOpen(false)}
+        />
       )}
     </div>
   )

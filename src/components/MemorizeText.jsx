@@ -1,11 +1,11 @@
-import { useMemo, useEffect, useState, useRef } from 'react'
+import { memo, useMemo, useEffect, useState, useRef } from 'react'
 import clsx from 'clsx'
 import { tokenizeText, getWordIndices } from '../lib/memorization/tokenizer'
 import { shuffleArray } from '../lib/memorization/shuffle'
 import { getHiddenWordIndices } from '../lib/memorization/hideWords'
 import { calculateWordVisibility } from '../lib/memorization/firstLetters'
 
-export default function MemorizeText({ text, mode, sliderValue, revealDuration = 5, fontSize = 15, wrapLines = true }) {
+function MemorizeText({ text, mode, sliderValue, revealDuration = 5, fontSize = 18, wrapLines = true }) {
   const tokens = useMemo(() => {
     return tokenizeText(text)
   }, [text])
@@ -76,129 +76,94 @@ export default function MemorizeText({ text, mode, sliderValue, revealDuration =
     }
   }
 
+  const activate = (index) => ({
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => toggleRevealWord(index),
+    onKeyDown: (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        toggleRevealWord(index)
+      }
+    },
+  })
+
+  // A word the user tapped to peek at; the shrinking bar shows when it hides again
+  const renderRevealed = (index, word) => (
+    <span
+      key={index}
+      {...activate(index)}
+      className={clsx(
+        "relative cursor-pointer select-none text-ink dark:text-ink-bright rounded",
+        revealDuration === 0 && "underline decoration-dashed decoration-ink/50 underline-offset-4"
+      )}
+      title={revealDuration > 0 ? 'Нажмите, чтобы скрыть' : 'Нажмите, чтобы скрыть обратно'}
+    >
+      {word}
+      {revealDuration > 0 && (
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-0.5 left-0 h-[2px] w-full bg-ink dark:bg-ink-bright rounded-full origin-left pointer-events-none"
+          style={{ animation: `shrinkUnderline ${revealDuration}s linear forwards` }}
+        />
+      )}
+    </span>
+  )
+
   const renderTokens = () => {
     const hiddenIndices = getHiddenWordIndices(shuffledWordIndices, sliderValue)
 
     return tokens.map((token, index) => {
       if (token.type === 'non-word') {
-        return <span key={index}>{token.value}</span>
+        // Keep a dash on the same line as the word before it (no orphaned "—" when wrapping)
+        return <span key={index}>{token.value.replace(/ (?=[—–])/g, ' ')}</span>
       }
 
       const word = token.value
       const isRevealed = revealedIndices.has(index)
       
       if (mode === 'eraser') {
-        if (hiddenIndices.has(index)) {
-          if (isRevealed) {
-            return (
-              <span
-                key={index}
-                role="button"
-                tabIndex={0}
-                onClick={() => toggleRevealWord(index)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    toggleRevealWord(index)
-                  }
-                }}
-                className={clsx(
-                  "relative inline-block cursor-pointer select-none px-0.5 text-zinc-900 dark:text-zinc-100 hover:opacity-80 transition-opacity",
-                  revealDuration === 0 && "underline decoration-dashed decoration-zinc-400 dark:decoration-zinc-500 underline-offset-4"
-                )}
-                title={revealDuration > 0 ? `Нажмите, чтобы скрыть раньше (исчезнет через ${revealDuration} сек)` : "Нажмите, чтобы скрыть обратно"}
-              >
-                <span>{word}</span>
-                {revealDuration > 0 && (
-                  <span
-                    className="absolute bottom-0 left-0 h-[2px] w-full bg-zinc-900 dark:bg-zinc-100 rounded-full origin-left pointer-events-none"
-                    style={{
-                      animation: `shrinkUnderline ${revealDuration}s linear forwards`,
-                    }}
-                  />
-                )}
-              </span>
-            )
-          }
-
-          return (
-            <span
-              key={index}
-              role="button"
-              tabIndex={0}
-              onClick={() => toggleRevealWord(index)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  toggleRevealWord(index)
-                }
-              }}
-              className="cursor-pointer select-none text-zinc-400 dark:text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 px-1 py-0.5 rounded transition-all inline-block font-mono tracking-wider"
-              title={revealDuration > 0 ? `Нажмите, чтобы подсмотреть на ${revealDuration} сек` : "Нажмите, чтобы подсмотреть"}
-            >
-              {'___'}
-            </span>
-          )
+        if (!hiddenIndices.has(index)) {
+          return <span key={index}>{word}</span>
         }
-        return <span key={index}>{word}</span>
+        if (isRevealed) {
+          return renderRevealed(index, word)
+        }
+        // The blank keeps the word's real width: its length is a useful hint
+        return (
+          <span
+            key={index}
+            {...activate(index)}
+            aria-label="Скрытое слово, нажмите чтобы подсмотреть"
+            className="cursor-pointer select-none text-transparent rounded-[3px] bg-zinc-200/70 dark:bg-zinc-700/70 hover:bg-zinc-300/80 dark:hover:bg-zinc-600 transition-colors box-decoration-clone"
+          >
+            {word}
+          </span>
+        )
       } 
       
       if (mode === 'first-letters') {
         if (isRevealed) {
-          return (
-            <span
-              key={index}
-              role="button"
-              tabIndex={0}
-              onClick={() => toggleRevealWord(index)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  toggleRevealWord(index)
-                }
-              }}
-              className={clsx(
-                "relative inline-block cursor-pointer select-none px-0.5 text-zinc-900 dark:text-zinc-100 hover:opacity-80 transition-opacity",
-                revealDuration === 0 && "underline decoration-dashed decoration-zinc-400 dark:decoration-zinc-500 underline-offset-4"
-              )}
-              title={revealDuration > 0 ? `Нажмите, чтобы скрыть раньше (исчезнет через ${revealDuration} сек)` : "Нажмите, чтобы скрыть обратно"}
-            >
-              <span>{word}</span>
-              {revealDuration > 0 && (
-                <span
-                  className="absolute bottom-0 left-0 h-[2px] w-full bg-zinc-900 dark:bg-zinc-100 rounded-full origin-left pointer-events-none"
-                  style={{
-                    animation: `shrinkUnderline ${revealDuration}s linear forwards`,
-                  }}
-                />
-              )}
-            </span>
-          )
+          return renderRevealed(index, word)
         }
 
         const { visiblePart, hiddenPart } = calculateWordVisibility(word, sliderValue)
+        if (!hiddenPart) {
+          return <span key={index}>{word}</span>
+        }
 
         return (
           <span
             key={index}
-            role={hiddenPart.length > 0 ? "button" : undefined}
-            tabIndex={hiddenPart.length > 0 ? 0 : undefined}
-            onClick={hiddenPart.length > 0 ? () => toggleRevealWord(index) : undefined}
-            onKeyDown={hiddenPart.length > 0 ? (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                toggleRevealWord(index)
-              }
-            } : undefined}
-            className={clsx(
-              hiddenPart.length > 0 && "cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800/80 rounded px-0.5 transition-colors"
-            )}
-            title={hiddenPart.length > 0 ? "Нажмите, чтобы подсмотреть на время" : undefined}
+            {...activate(index)}
+            aria-label={`${visiblePart}…, нажмите чтобы подсмотреть слово`}
+            className="cursor-pointer rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
           >
             {visiblePart}
-            {hiddenPart.length > 0 && (
-              <span className="opacity-0">{hiddenPart}</span>
-            )}
+            {/* Hidden letters keep their width and show a dotted line, so gaps read as "missing letters" */}
+            <span className="text-transparent select-none border-b-2 border-dotted border-zinc-400 dark:border-zinc-600">
+              {hiddenPart}
+            </span>
           </span>
         )
       }
@@ -210,17 +175,20 @@ export default function MemorizeText({ text, mode, sliderValue, revealDuration =
   return (
     <div 
       className={clsx(
-        "text-left font-medium select-text",
+        "poem-text text-left select-text text-zinc-900 dark:text-zinc-100",
         wrapLines ? "whitespace-pre-wrap break-words min-w-full" : "whitespace-pre min-w-full w-fit pr-2"
       )}
       style={{ 
         whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
         wordBreak: wrapLines ? 'break-word' : 'normal',
-        fontSize: `${fontSize}px`, 
-        lineHeight: 1.75 
+        fontSize: `calc(${fontSize}px * var(--poem-scale))`, 
+        lineHeight: 1.9 
       }}
     >
       {renderTokens()}
     </div>
   )
 }
+
+// Memoized: the practice screen re-renders every second for its timer
+export default memo(MemorizeText)

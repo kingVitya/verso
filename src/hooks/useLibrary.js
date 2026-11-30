@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 
 export const MAX_TITLE_LENGTH = 150
 export const MAX_TEXT_LENGTH = 30000
+export const LAST_EXPORT_KEY = 'verso_last_export'
 
 export function useLibrary() {
   const [poems, setPoems] = useState(() => {
@@ -80,6 +81,16 @@ export function useLibrary() {
     setPoems(prev => prev.filter(p => p.id !== id))
   }
 
+  // Undo for deletePoem: puts the poem back at its previous position
+  const restorePoem = (poem, index = 0) => {
+    setPoems(prev => {
+      if (prev.some(p => p.id === poem.id)) return prev
+      const next = [...prev]
+      next.splice(Math.min(Math.max(0, index), next.length), 0, poem)
+      return next
+    })
+  }
+
   const getPoem = (id) => {
     return poems.find(p => p.id === id)
   }
@@ -104,6 +115,11 @@ export function useLibrary() {
     downloadAnchor.click()
     downloadAnchor.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
+    try {
+      localStorage.setItem(LAST_EXPORT_KEY, String(Date.now()))
+    } catch {
+      // ignore
+    }
     return true
   }
 
@@ -166,6 +182,7 @@ export function useLibrary() {
     addPoem, 
     updatePoem, 
     deletePoem, 
+    restorePoem,
     getPoem,
     recordPracticeSession,
     exportLibrary,

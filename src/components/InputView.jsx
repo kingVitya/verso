@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react'
 import { createWorker } from 'tesseract.js'
-import { Camera, Loader2, Play, Link2, Download, Check, AlertCircle, BookOpen, ArrowLeft } from 'lucide-react'
+import { Camera, Loader2, Play, Link2, Check, AlertCircle, BookOpen, ArrowLeft } from 'lucide-react'
 import clsx from 'clsx'
 import { parseAndFetchPoem } from '../lib/shareParser'
 import { MAX_TITLE_LENGTH, MAX_TEXT_LENGTH } from '../hooks/useLibrary'
@@ -54,23 +54,46 @@ const preprocessImage = (file) => {
   })
 }
 
+const OCR_STAGES = {
+  'loading tesseract core': 'Готовим распознавание',
+  'initializing tesseract': 'Готовим распознавание',
+  'loading language traineddata': 'Загружаем русский словарь',
+  'initializing api': 'Готовим распознавание',
+  'recognizing text': 'Распознаём текст',
+}
+
 export default function InputView({ 
   initialText = '', 
   initialTitle = '', 
+  isEditing = false,
   onSave, 
   onCancel, 
   onSelectFromCatalog
 }) {
   const [text, setText] = useState(initialText)
   const [title, setTitle] = useState(initialTitle)
-  const [loading, setLoading] = useState(false)
   const fileInputRef = useRef(null)
 
+  // OCR state
+  const [ocr, setOcr] = useState(null) // { label, progress } while running
+  const [ocrError, setOcrError] = useState('')
+  const loading = ocr !== null
+
   // Link import state
+  const [showLinkForm, setShowLinkForm] = useState(false)
   const [linkInput, setLinkInput] = useState('')
   const [loadingLink, setLoadingLink] = useState(false)
   const [linkError, setLinkError] = useState('')
   const [linkSuccess, setLinkSuccess] = useState('')
+
+  const isDirty = text !== initialText || title !== initialTitle
+
+  const handleBack = () => {
+    if (isDirty && text.trim() && !window.confirm('Выйти без сохранения? Введённый текст пропадёт.')) {
+      return
+    }
+    onCancel()
+  }
 
   const handleImportFromLink = async (e) => {
     if (e) e.preventDefault()
@@ -88,7 +111,7 @@ export default function InputView({
       if (cleanTitle) {
         setTitle(cleanTitle)
       }
-      setLinkSuccess(`Стих ${cleanTitle ? `«${cleanTitle}» ` : ''}успешно загружен!`)
+      setLinkSuccess(`Стих ${cleanTitle ? `«${cleanTitle}» ` : ''}загружен. Проверьте текст и сохраните.`)
       setLinkInput('')
     } catch (err) {
       setLinkError(err.message || 'Не удалось загрузить стих по этой ссылке')
@@ -101,13 +124,20 @@ export default function InputView({
     const file = e.target.files?.[0]
     if (!file) return
 
-    setLoading(true)
+    setOcr({ label: 'Готовим фото', progress: 0 })
+    setOcrError('')
     let worker = null
     try {
       const processedImage = await preprocessImage(file)
       
       worker = await createWorker('rus', 1, {
         langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
+        logger: (m) => {
+          const label = OCR_STAGES[m.status]
+          if (label) {
+            setOcr({ label, progress: Math.round((m.progress || 0) * 100) })
+          }
+        },
       })
       
       await worker.setParameters({
@@ -116,13 +146,16 @@ export default function InputView({
 
       const { data } = await worker.recognize(processedImage)
       const recognized = data.text ? data.text.trim() : ''
+      if (!recognized) {
+        setOcrError('Текст на фото не найден. Снимите страницу ближе и при хорошем свете.')
+      }
       setText(prev => {
         const combined = prev ? prev + '\n\n' + recognized : recognized
         return combined.slice(0, MAX_TEXT_LENGTH)
       })
     } catch (error) {
       console.error(error)
-      alert('Ошибка при распознавании текста')
+      setOcrError('Не удалось распознать фото. Проверьте интернет и попробуйте ещё раз.')
     } finally {
       if (worker) {
         try {
@@ -131,205 +164,188 @@ export default function InputView({
           console.warn('Worker terminate error', termErr)
         }
       }
-      setLoading(false)
+      setOcr(null)
       if (fileInputRef.current) {
         fileInputRef.current.value = ''
       }
     }
   }
 
+  const sourceButtonClass = "flex-1 min-w-0 flex flex-col items-center justify-center gap-1.5 h-[4.5rem] px-2 rounded-2xl text-xs font-medium border transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
+  const sourceIdle = "bg-white dark:bg-zinc-900 border-zinc-200/80 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800"
+  const sourceActive = "bg-ink-soft dark:bg-ink-deep border-ink/30 dark:border-ink-bright/30 text-ink dark:text-ink-bright"
+
   return (
     <>
-      <div className="flex flex-col gap-6 animate-in fade-in duration-300 pb-32">
-      
-      {onCancel && (
-        <div className="flex items-center gap-3 mb-2">
+      <div className="flex flex-col gap-5 pb-28">
+        <div className="flex items-center gap-2 -ml-2">
           <button 
-            onClick={onCancel}
-            className="p-2 -ml-2 rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors cursor-pointer flex items-center justify-center"
+            type="button"
+            onClick={handleBack}
+            aria-label="Назад"
+            className="w-10 h-10 rounded-xl text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white transition-colors cursor-pointer flex items-center justify-center"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">Добавление стиха</h2>
-        </div>
-      )}
-
-      {/* Import via link block */}
-      <div className="bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-4.5 sm:p-5 flex flex-col gap-3.5 shadow-sm">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-zinc-100 dark:bg-zinc-800 flex items-center justify-center text-zinc-700 dark:text-zinc-300">
-            <Link2 className="w-4 h-4" />
-          </div>
-          <div>
-            <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Вставить по ссылке
-            </h4>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Вставьте ссылку на стих или код (например: ?p=abc123)
-            </p>
-          </div>
+          <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+            {isEditing ? 'Изменить стих' : 'Новый стих'}
+          </h2>
         </div>
 
-        <form onSubmit={handleImportFromLink} className="flex gap-2">
-          <input 
-            type="text"
-            value={linkInput}
-            onChange={(e) => {
-              setLinkInput(e.target.value)
-              setLinkError('')
-              setLinkSuccess('')
-            }}
-            placeholder="Вставьте ссылку сюда..."
-            disabled={loadingLink}
-            className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-sm focus:border-zinc-900 dark:focus:border-zinc-100 outline-none transition-all placeholder:text-zinc-400 dark:text-zinc-100"
-          />
-          <button
-            type="submit"
-            disabled={loadingLink || !linkInput.trim()}
-            className="px-4 py-2.5 rounded-xl font-medium text-sm text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:bg-zinc-200 disabled:text-zinc-400 disabled:dark:bg-zinc-800 disabled:dark:text-zinc-500 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 shrink-0 active:scale-95 cursor-pointer"
-          >
-            {loadingLink ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Download className="w-4 h-4" />
-            )}
-            <span className="hidden sm:inline">Загрузить</span>
-          </button>
-        </form>
-
-        {linkError && (
-          <div className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400 animate-in fade-in">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{linkError}</span>
-          </div>
-        )}
-
-        {linkSuccess && (
-          <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-medium animate-in fade-in">
-            <Check className="w-3.5 h-3.5 shrink-0" />
-            <span>{linkSuccess}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Catalog quick-select shortcut */}
-      {onSelectFromCatalog && (
-        <button
-          type="button"
-          onClick={onSelectFromCatalog}
-          className="flex items-center justify-between p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-850 hover:bg-zinc-100/80 dark:hover:bg-zinc-800 border border-zinc-200/80 dark:border-zinc-800 transition-all cursor-pointer group text-left shadow-xs active:scale-[0.99]"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 flex items-center justify-center shrink-0">
-              <BookOpen className="w-4.5 h-4.5" />
-            </div>
-            <div>
-              <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 transition-colors">
-                Выбрать из каталога
-              </h4>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Пушкин, Лермонтов, Есенин и готовые стихи
-              </p>
-            </div>
-          </div>
-          <span className="text-xs font-semibold text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200 group-hover:translate-x-0.5 transition-all">
-            Открыть →
-          </span>
-        </button>
-      )}
-
-      <div className="flex flex-col gap-3">
-        <input 
-          type="file" 
-          accept="image/*" 
-          capture="environment" 
-          className="hidden" 
-          ref={fileInputRef}
-          onChange={handleImageUpload}
-        />
-        
-        <button 
-          onClick={() => fileInputRef.current?.click()}
-          disabled={loading}
-          className={clsx(
-            "flex items-center justify-center gap-3 w-full py-3.5 px-6 rounded-2xl font-medium text-[15px] transition-all active:scale-[0.98] cursor-pointer",
-            loading 
-              ? "bg-zinc-200 dark:bg-zinc-800 text-zinc-400 cursor-not-allowed" 
-              : "bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white shadow-sm"
-          )}
-        >
-          {loading ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              <span>Распознаем текст...</span>
-            </>
-          ) : (
-            <>
-              <Camera className="w-5 h-5" />
-              <span>Сфотографировать русский текст</span>
-            </>
-          )}
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-4 relative">
-        <div className="flex flex-col gap-1">
-          <div className="flex justify-between items-center ml-1">
-            <label className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
-              Название (необязательно)
-            </label>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="poem-title" className="text-sm font-medium text-zinc-700 dark:text-zinc-300 ml-1 flex justify-between">
+            <span>Название <span className="font-normal text-zinc-500">(можно не заполнять)</span></span>
             {title.length > 100 && (
-              <span className="text-[11px] text-zinc-400 font-mono">
+              <span className="text-xs text-zinc-500 tabular-nums">
                 {title.length}/{MAX_TITLE_LENGTH}
               </span>
             )}
-          </div>
+          </label>
           <input
+            id="poem-title"
             value={title}
             maxLength={MAX_TITLE_LENGTH}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="Например: Пушкин - Зимнее утро"
-            className="w-full p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 focus:border-zinc-900 dark:focus:border-zinc-100 focus:ring-4 focus:ring-zinc-900/5 dark:focus:ring-zinc-100/5 transition-all text-base font-medium placeholder:text-zinc-400 dark:text-zinc-100"
+            placeholder="Пушкин — Зимнее утро"
+            className="w-full h-12 px-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 focus:border-ink dark:focus:border-ink-bright transition-colors text-base placeholder:text-zinc-500 dark:text-zinc-100 outline-none"
             disabled={loading}
           />
         </div>
 
-        <div className="flex flex-col gap-1">
-          <div className="flex justify-between items-center ml-1">
-            <label className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
-              Текст для заучивания
-            </label>
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="poem-text" className="text-sm font-medium text-zinc-700 dark:text-zinc-300 ml-1 flex justify-between">
+            <span>Текст стиха</span>
             {text.length > 20000 && (
-              <span className="text-[11px] text-zinc-400 font-mono">
+              <span className="text-xs text-zinc-500 tabular-nums">
                 {text.length}/{MAX_TEXT_LENGTH}
               </span>
             )}
-          </div>
+          </label>
           <textarea
+            id="poem-text"
             value={text}
             maxLength={MAX_TEXT_LENGTH}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Вставьте текст стихотворения сюда, или загрузите его по ссылке выше..."
-            className="w-full h-[40vh] min-h-[250px] p-5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 focus:border-zinc-900 dark:focus:border-zinc-100 focus:ring-4 focus:ring-zinc-900/5 dark:focus:ring-zinc-100/5 resize-none shadow-sm transition-all text-base leading-relaxed font-serif placeholder:font-sans placeholder:text-zinc-400 dark:text-zinc-100"
+            placeholder={'Вставьте текст сюда.\nПустая строка между строфами разделит стих на части.'}
+            className="w-full h-[34vh] min-h-[220px] p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 focus:border-ink dark:focus:border-ink-bright resize-none transition-colors text-[17px] leading-relaxed font-serif placeholder:font-sans placeholder:text-[15px] placeholder:text-zinc-500 dark:text-zinc-100"
             disabled={loading}
           />
         </div>
-      </div>
-    </div>
 
-    <div className="fixed bottom-0 left-0 right-0 p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200/80 dark:border-zinc-800 z-30 flex justify-center">
+        <div className="flex flex-col gap-2.5">
+          <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300 ml-1">Или возьмите текст отсюда</p>
+
+          <input 
+            type="file" 
+            accept="image/*" 
+            capture="environment" 
+            className="hidden" 
+            ref={fileInputRef}
+            onChange={handleImageUpload}
+          />
+
+          <div className="flex gap-2">
+            {onSelectFromCatalog && (
+              <button type="button" onClick={onSelectFromCatalog} className={clsx(sourceButtonClass, sourceIdle)} disabled={loading}>
+                <BookOpen className="w-5 h-5" />
+                <span>Каталог</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading}
+              className={clsx(sourceButtonClass, loading ? sourceActive : sourceIdle)}
+            >
+              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Camera className="w-5 h-5" />}
+              <span>Фото страницы</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowLinkForm((v) => !v)}
+              aria-expanded={showLinkForm}
+              disabled={loading}
+              className={clsx(sourceButtonClass, showLinkForm ? sourceActive : sourceIdle)}
+            >
+              <Link2 className="w-5 h-5" />
+              <span>По ссылке</span>
+            </button>
+          </div>
+
+          {ocr && (
+            <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 p-3.5 flex flex-col gap-2" role="status">
+              <div className="flex justify-between text-sm">
+                <span className="text-zinc-800 dark:text-zinc-200">{ocr.label}…</span>
+                <span className="text-zinc-500 tabular-nums">{ocr.progress}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+                <div className="h-full bg-ink dark:bg-ink-bright transition-[width] duration-300" style={{ width: `${ocr.progress}%` }} />
+              </div>
+              <p className="text-xs text-zinc-500">Первый раз загрузка словаря занимает до минуты.</p>
+            </div>
+          )}
+
+          {ocrError && (
+            <div className="flex items-start gap-2 text-sm text-red-600 dark:text-red-400" role="alert">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{ocrError}</span>
+            </div>
+          )}
+
+          {showLinkForm && (
+            <div className="rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 p-3.5 flex flex-col gap-2.5">
+              <form onSubmit={handleImportFromLink} className="flex gap-2">
+                <input 
+                  type="text"
+                  value={linkInput}
+                  autoFocus
+                  onChange={(e) => {
+                    setLinkInput(e.target.value)
+                    setLinkError('')
+                    setLinkSuccess('')
+                  }}
+                  placeholder="Ссылка на стих из Verso"
+                  aria-label="Ссылка на стих"
+                  disabled={loadingLink}
+                  className="flex-1 min-w-0 px-3.5 h-11 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-[15px] focus:border-ink dark:focus:border-ink-bright outline-none transition-colors placeholder:text-zinc-500 dark:text-zinc-100"
+                />
+                <button
+                  type="submit"
+                  disabled={loadingLink || !linkInput.trim()}
+                  className="h-11 px-4 rounded-xl font-semibold text-sm text-white bg-ink hover:bg-ink-hover disabled:bg-zinc-200 disabled:text-zinc-500 dark:disabled:bg-zinc-800 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {loadingLink && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Загрузить</span>
+                </button>
+              </form>
+
+              {linkError && (
+                <div className="flex items-start gap-1.5 text-sm text-red-600 dark:text-red-400" role="alert">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{linkError}</span>
+                </div>
+              )}
+
+              {linkSuccess && (
+                <div className="flex items-start gap-1.5 text-sm text-emerald-700 dark:text-emerald-400">
+                  <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{linkSuccess}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="fixed bottom-0 left-0 right-0 p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md border-t border-zinc-200/80 dark:border-zinc-800 z-30 flex justify-center">
         <button
+          type="button"
           onClick={() => onSave({ text, title })}
           disabled={loading || !text.trim()}
-          className={clsx(
-            "flex items-center justify-center gap-2 w-full max-w-md py-3.5 px-6 rounded-2xl font-bold text-[15px] transition-all active:scale-[0.98] cursor-pointer",
-            !text.trim() || loading
-              ? "bg-zinc-100 dark:bg-zinc-800 text-zinc-400 cursor-not-allowed"
-              : "bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white shadow-sm"
-          )}
+          className="flex items-center justify-center gap-2 w-full max-w-md h-12 px-6 rounded-2xl font-semibold text-[15px] transition-colors active:scale-[0.98] cursor-pointer text-white bg-ink hover:bg-ink-hover disabled:bg-zinc-200 disabled:text-zinc-500 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 disabled:cursor-not-allowed"
         >
-          <Play className="w-5 h-5 fill-current" />
-          <span>Сохранить и начать</span>
+          <Play className="w-4 h-4 fill-current" />
+          <span>{isEditing ? 'Сохранить и учить' : 'Сохранить и начать учить'}</span>
         </button>
       </div>
     </>
