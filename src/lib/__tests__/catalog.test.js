@@ -178,19 +178,38 @@ describe('fetchCatalogMetadata', () => {
     vi.restoreAllMocks()
   })
 
-  it('fetches distinct authors, counts, and tags without poem texts', async () => {
+  it('uses the catalog_metadata RPC when available', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        authors: { 'Михаил Лермонтов': 1, 'Александр Пушкин': 2 },
+        tags: ['школа', 'любовь', 'осень'],
+        total: 3,
+      }),
+    })
+
+    const meta = await fetchCatalogMetadata()
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+    expect(globalThis.fetch.mock.calls[0][0]).toContain('/rest/v1/rpc/catalog_metadata')
+    expect(meta.sortedAuthors).toEqual(['Александр Пушкин', 'Михаил Лермонтов'])
+    expect(meta.counts['Александр Пушкин']).toBe(2)
+    expect(meta.tags).toEqual(['любовь', 'осень', 'школа'])
+    expect(meta.totalCount).toBe(3)
+  })
+
+  it('falls back to paging through rows when the RPC is missing', async () => {
     const mockData = [
       { author: 'Александр Пушкин', tags: ['школа', 'любовь'] },
       { author: 'Александр Пушкин', tags: ['осень'] },
       { author: 'Михаил Лермонтов', tags: ['школа'] },
     ]
 
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => mockData,
-    })
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({}) })
+      .mockResolvedValueOnce({ ok: true, json: async () => mockData })
 
     const meta = await fetchCatalogMetadata()
+    expect(globalThis.fetch.mock.calls[1][0]).toContain('limit=1000&offset=0')
     expect(meta.counts['Александр Пушкин']).toBe(2)
     expect(meta.counts['Михаил Лермонтов']).toBe(1)
     expect(meta.sortedAuthors).toEqual(['Александр Пушкин', 'Михаил Лермонтов'])

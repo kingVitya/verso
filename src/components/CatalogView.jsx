@@ -11,7 +11,6 @@ import {
   ChevronRight, 
   ChevronDown, 
   Tag, 
-  User,
   Flame,
   ArrowUpDown
 } from 'lucide-react'
@@ -25,13 +24,7 @@ import {
   setCachedCatalogMetadata, 
   clearCatalogCache 
 } from '../lib/catalogCache'
-
-const normalizeTextForMatch = (text) => {
-  return (text || '')
-    .toLowerCase()
-    .replace(/[^a-zа-яё0-9]/gi, '')
-    .slice(0, 80)
-}
+import { poemTextSignature } from '../lib/poemSignature'
 
 const normalizeTitleForMatch = (title) => {
   return (title || '')
@@ -68,14 +61,34 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   // Filters and pagination state
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
-  const [selectedAuthor, setSelectedAuthor] = useState('all')
-  const [selectedTag, setSelectedTag] = useState('all')
-  const [sortBy, setSortBy] = useState('popularity')
+  const [selectedAuthor, setSelectedAuthorState] = useState('all')
+  const [selectedTag, setSelectedTagState] = useState('all')
+  const [sortBy, setSortByState] = useState('popularity')
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(12)
+  const [pageSize, setPageSizeState] = useState(12)
+
+  // Any filter change jumps back to page 1 in the same render as the filter
+  // update. (Doing it in an effect fired one wasted request for the old page.)
+  const setSelectedAuthor = (value) => {
+    setSelectedAuthorState(value)
+    setPage(1)
+  }
+  const setSelectedTag = (value) => {
+    setSelectedTagState(value)
+    setPage(1)
+  }
+  const setSortBy = (value) => {
+    setSortByState(value)
+    setPage(1)
+  }
+  const setPageSize = (value) => {
+    setPageSizeState(value)
+    setPage(1)
+  }
 
   // Metadata: unique authors and tags
-  const [metadata, setMetadata] = useState({
+  // Initialized straight from the session cache so a revisit renders instantly
+  const [metadata, setMetadata] = useState(() => getCachedCatalogMetadata() || {
     sortedAuthors: [],
     counts: {},
     topAuthors: [],
@@ -86,37 +99,34 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   // Debounce search input by 300ms
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedQuery(searchQuery.trim())
+      const next = searchQuery.trim()
+      if (next !== debouncedQuery) {
+        setDebouncedQuery(next)
+        setPage(1)
+      }
     }, 300)
     return () => clearTimeout(timer)
-  }, [searchQuery])
-
-  // Reset to page 1 whenever any filter changes
-  useEffect(() => {
-    setPage(1)
-  }, [debouncedQuery, selectedAuthor, selectedTag, pageSize, sortBy])
+  }, [searchQuery, debouncedQuery])
 
   // Load catalog metadata (authors and tags) on mount (cached in session/memory)
-  const loadMetadata = async (force = false) => {
-    if (!force) {
-      const cached = getCachedCatalogMetadata()
-      if (cached) {
-        setMetadata(cached)
-        return
-      }
-    }
-
+  const loadMetadata = async () => {
     try {
       const data = await fetchCatalogMetadata()
       setMetadata(data)
-      setCachedCatalogMetadata(data)
+      // An empty result usually means a network/server error — don't pin it for an hour
+      if (data.totalCount > 0) {
+        setCachedCatalogMetadata(data)
+      }
     } catch (e) {
       console.warn('Failed to load catalog metadata', e)
     }
   }
 
   useEffect(() => {
-    loadMetadata()
+    if (!getCachedCatalogMetadata()) {
+      loadMetadata()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Load active page of poems with Cache-First strategy
@@ -157,7 +167,10 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
         if (!isCancelled) {
           setPoems(result.poems)
           setTotalCount(result.totalCount)
-          setCachedCatalogPage(cacheKey, result)
+          // Don't cache empty pages: they may be a transient network error
+          if (result.poems.length > 0) {
+            setCachedCatalogPage(cacheKey, result)
+          }
         }
       } finally {
         if (!isCancelled) {
@@ -177,7 +190,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   const handleForceRefresh = async () => {
     setRefreshing(true)
     clearCatalogCache()
-    await loadMetadata(true)
+    await loadMetadata()
     const result = await fetchCatalogPoems({
       page,
       pageSize,
@@ -194,7 +207,9 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
       selectedTag,
       sortBy,
     })
-    setCachedCatalogPage(cacheKey, result)
+    if (result.poems.length > 0) {
+      setCachedCatalogPage(cacheKey, result)
+    }
     setPoems(result.poems)
     setTotalCount(result.totalCount)
     setRefreshing(false)
@@ -206,7 +221,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     const titleSet = new Set()
 
     for (const p of userPoems) {
-      const textNorm = normalizeTextForMatch(p.text)
+      const textNorm = poemTextSignature(p.text)
       if (textNorm) textSet.add(textNorm)
       const titleNorm = normalizeTitleForMatch(p.title)
       if (titleNorm) titleSet.add(titleNorm)
@@ -216,7 +231,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   }, [userPoems])
 
   const checkIsAlreadyAdded = (poem) => {
-    const textNorm = normalizeTextForMatch(poem.text)
+    const textNorm = poemTextSignature(poem.text)
     if (textNorm && userLibraryFingerprints.textSet.has(textNorm)) {
       return true
     }
@@ -445,7 +460,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
               )}
               {sortBy !== 'popularity' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200">
-                  {sortBy === 'author' ? 'По автору' : 'По названию'}
+                  {sortBy === 'author' ? 'По автору' : sortBy === 'newest' ? 'Новые' : 'По названию'}
                   <X 
                     className="w-3 h-3 cursor-pointer hover:text-red-500" 
                     onClick={() => setSortBy('popularity')} 

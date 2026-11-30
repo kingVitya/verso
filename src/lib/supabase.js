@@ -84,7 +84,9 @@ export function normalizePoemText(text) {
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
     .replace(/\r\n/g, '\n')
-    .replace(/(?<!https?:\/\/\S*)\/n(?![a-zA-Z0-9])/g, '\n')
+    // URLs are matched first and kept intact; any other "/n" becomes a newline.
+    // (No lookbehind: it is a syntax error in Safari < 16.4 and would crash the app.)
+    .replace(/https?:\/\/\S*|\/n(?![a-zA-Z0-9])/g, (m) => (m === '/n' ? '\n' : m))
     .trim()
 
   return ensureStanzas(cleaned)
@@ -265,66 +267,94 @@ export async function fetchCatalogPoems({
   }
 }
 
+const EMPTY_METADATA = { sortedAuthors: [], counts: {}, topAuthors: [], tags: [], totalCount: 0 }
+
+function buildMetadata(counts, tagList, totalCount) {
+  // Sort all authors by number of poems (descending), then alphabetically
+  const sortedAuthors = Object.keys(counts).sort((a, b) => {
+    if (counts[b] !== counts[a]) {
+      return counts[b] - counts[a]
+    }
+    return a.localeCompare(b, 'ru')
+  })
+  const tags = Array.from(new Set(tagList)).sort((a, b) => a.localeCompare(b, 'ru'))
+  return { sortedAuthors, counts, topAuthors: sortedAuthors, tags, totalCount }
+}
+
 /**
- * Fetches lightweight catalog metadata (distinct authors and tags) without poem texts.
+ * Fetches lightweight catalog metadata (authors with counts, distinct tags, total).
+ * Uses the server-side `catalog_metadata` RPC, because a plain SELECT is capped
+ * by PostgREST max_rows (1000 by default) and would silently truncate the counts.
+ * Falls back to paging through `author,tags` if the RPC is not deployed yet.
  */
 export async function fetchCatalogMetadata() {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-    return { sortedAuthors: [], counts: {}, topAuthors: [], tags: [], totalCount: 0 }
+    return EMPTY_METADATA
+  }
+
+  const headers = {
+    'apikey': SUPABASE_ANON_KEY,
+    'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+    'Accept': 'application/json',
   }
 
   try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/catalog_poems?select=author,tags&order=author.asc`,
-      {
-        method: 'GET',
-        headers: {
-          'apikey': SUPABASE_ANON_KEY,
-          'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-          'Accept': 'application/json',
-        },
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/catalog_metadata`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    if (res.ok) {
+      const data = await res.json()
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const counts = data.authors && typeof data.authors === 'object' ? data.authors : {}
+        const tags = Array.isArray(data.tags) ? data.tags.filter((t) => typeof t === 'string' && t) : []
+        return buildMetadata(counts, tags, Number(data.total) || 0)
       }
-    )
-
-    if (!res.ok) {
-      return { sortedAuthors: [], counts: {}, topAuthors: [], tags: [], totalCount: 0 }
     }
+    console.warn('RPC catalog_metadata unavailable, falling back to paged fetch:', res.status)
+  } catch (err) {
+    console.warn('RPC catalog_metadata failed, falling back to paged fetch:', err)
+  }
 
-    const data = await res.json()
-    if (!Array.isArray(data)) {
-      return { sortedAuthors: [], counts: {}, topAuthors: [], tags: [], totalCount: 0 }
-    }
+  return fetchCatalogMetadataPaged(headers)
+}
 
-    const counts = {}
-    const tagsSet = new Set()
+async function fetchCatalogMetadataPaged(headers) {
+  const PAGE = 1000
+  const counts = {}
+  const tagList = []
+  let total = 0
 
-    for (const item of data) {
-      if (item.author) {
-        counts[item.author] = (counts[item.author] || 0) + 1
-      }
-      if (Array.isArray(item.tags)) {
-        for (const t of item.tags) {
-          if (t && typeof t === 'string' && t.trim()) {
-            tagsSet.add(t.trim())
+  try {
+    for (let offset = 0; ; offset += PAGE) {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/catalog_poems?select=author,tags&order=id.asc&limit=${PAGE}&offset=${offset}`,
+        { method: 'GET', headers }
+      )
+      if (!res.ok) break
+
+      const data = await res.json()
+      if (!Array.isArray(data) || data.length === 0) break
+
+      for (const item of data) {
+        if (item.author) {
+          counts[item.author] = (counts[item.author] || 0) + 1
+        }
+        if (Array.isArray(item.tags)) {
+          for (const t of item.tags) {
+            if (t && typeof t === 'string' && t.trim()) {
+              tagList.push(t.trim())
+            }
           }
         }
       }
+      total += data.length
+      if (data.length < PAGE) break
     }
-
-    // Sort all authors by number of poems (descending), then alphabetically
-    const sortedAuthors = Object.keys(counts).sort((a, b) => {
-      if (counts[b] !== counts[a]) {
-        return counts[b] - counts[a]
-      }
-      return a.localeCompare(b, 'ru')
-    })
-    const topAuthors = sortedAuthors // Pass all sorted authors to UI instead of limiting to 7
-    const tags = Array.from(tagsSet).sort((a, b) => a.localeCompare(b, 'ru'))
-
-    return { sortedAuthors, counts, topAuthors, tags, totalCount: data.length }
   } catch (err) {
     console.error('Error fetching catalog metadata:', err)
-    return { sortedAuthors: [], counts: {}, topAuthors: [], tags: [], totalCount: 0 }
   }
-}
 
+  return total > 0 ? buildMetadata(counts, tagList, total) : EMPTY_METADATA
+}

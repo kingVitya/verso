@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react'
 import { createWorker } from 'tesseract.js'
-import { Camera, Loader2, Play, Link2, Download, Check, AlertCircle, BookOpen, Folder, ArrowLeft } from 'lucide-react'
+import { Camera, Loader2, Play, Link2, Download, Check, AlertCircle, BookOpen, ArrowLeft } from 'lucide-react'
 import clsx from 'clsx'
 import { parseAndFetchPoem } from '../lib/shareParser'
 import { MAX_TITLE_LENGTH, MAX_TEXT_LENGTH } from '../hooks/useLibrary'
@@ -108,7 +108,6 @@ export default function InputView({
       
       worker = await createWorker('rus', 1, {
         langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
-        logger: (m) => console.log(m)
       })
       
       await worker.setParameters({

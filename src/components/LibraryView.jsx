@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState } from 'react'
 import { 
   Plus, 
   BookOpen, 
@@ -6,9 +6,10 @@ import {
   Trash2, 
   Edit, 
   Loader2, 
-  X
+  X,
+  Copy,
+  Check
 } from 'lucide-react'
-import clsx from 'clsx'
 import LZString from 'lz-string'
 import { sharePoemToSupabase } from '../lib/supabase'
 import { copyToClipboard } from '../lib/clipboard'
@@ -47,15 +48,34 @@ export default function LibraryView({
     if (wasCopied) {
       setCopiedId(poem.id)
       setTimeout(() => setCopiedId(null), 2500)
+    } else {
+      // Safari blocks clipboard writes after an await (the tap "expires").
+      // Show the link so the user can copy/share it with a fresh tap.
+      setSharePoemModal({ poem, url: shareUrl, copied: false })
     }
-
-    setSharePoemModal({
-      poem,
-      url: shareUrl,
-      copied: wasCopied,
-    })
     setSharingPoemId(null)
   }
+
+  const handleModalCopy = async () => {
+    if (!sharePoemModal) return
+    const ok = await copyToClipboard(sharePoemModal.url)
+    setSharePoemModal((prev) => (prev ? { ...prev, copied: ok } : prev))
+  }
+
+  const handleModalNativeShare = async () => {
+    if (!sharePoemModal) return
+    try {
+      await navigator.share({
+        title: sharePoemModal.poem.title || 'Стих',
+        url: sharePoemModal.url,
+      })
+      setSharePoemModal(null)
+    } catch {
+      // User cancelled the share sheet — keep the modal open
+    }
+  }
+
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   const handleDeletePoem = (e, id) => {
     e.stopPropagation()
@@ -171,6 +191,66 @@ export default function LibraryView({
         </div>
       )}
 
+      {sharePoemModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-4 animate-in fade-in duration-200"
+          onClick={() => setSharePoemModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ссылка на стих"
+            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 rounded-2xl p-5 flex flex-col gap-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-semibold text-zinc-900 dark:text-zinc-100">Ссылка на стих</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                  {sharePoemModal.poem.title || 'Без названия'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSharePoemModal(null)}
+                className="p-1.5 -m-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <input
+              type="text"
+              readOnly
+              value={sharePoemModal.url}
+              onFocus={(e) => e.target.select()}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-sm text-zinc-800 dark:text-zinc-100 outline-none"
+            />
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleModalCopy}
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-medium text-sm text-white bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white transition-all active:scale-[0.98] cursor-pointer"
+              >
+                {sharePoemModal.copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{sharePoemModal.copied ? 'Скопировано!' : 'Скопировать'}</span>
+              </button>
+              {canNativeShare && (
+                <button
+                  type="button"
+                  onClick={handleModalNativeShare}
+                  className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl font-medium text-sm bg-zinc-100 hover:bg-zinc-200/80 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-all active:scale-[0.98] cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>Отправить</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

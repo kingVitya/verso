@@ -23,8 +23,6 @@ export default function ProfileView({
   theme, 
   setTheme, 
   poemsCount = 0,
-  sliderStep = 5, 
-  setSliderStep = () => {},
   revealDuration = 5,
   setRevealDuration = () => {},
   fontSize = 15,
@@ -109,22 +107,7 @@ export default function ProfileView({
   const activeThemeObj = themeOptions.find(o => o.id === theme) || themeOptions[2]
   const ActiveThemeIcon = activeThemeObj.icon
 
-  const presetSteps = [1, 5, 10, 20, 25, 50]
   const durationPresets = [2, 3, 5, 10]
-
-  const handleStepChange = (val) => {
-    const num = parseInt(val, 10)
-    if (!isNaN(num)) {
-      setSliderStep(Math.min(100, Math.max(1, num)))
-    }
-  }
-
-  const handleDurationChange = (val) => {
-    const num = parseInt(val, 10)
-    if (!isNaN(num)) {
-      setRevealDuration(Math.min(30, Math.max(1, num)))
-    }
-  }
 
   return (
     <div className="flex flex-col gap-4 md:gap-6 max-w-2xl mx-auto animate-in fade-in slide-in-from-bottom-2 duration-300">

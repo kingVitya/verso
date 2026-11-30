@@ -44,8 +44,12 @@ export default function PracticeView({
   const [activeChunkIndices, setActiveChunkIndices] = useState(new Set([0])) // Set of active chunk indices
 
   // Reset active chunk to the first chunk when poem/text changes, while keeping difficulty level
-  useEffect(() => {
+  const [prevText, setPrevText] = useState(text)
+  if (text !== prevText) {
+    setPrevText(text)
     setActiveChunkIndices(new Set([0]))
+  }
+  useEffect(() => {
     hasTrainedRef.current = false
   }, [text])
 

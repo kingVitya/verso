@@ -2,7 +2,11 @@ import { useState, useEffect } from 'react'
 
 export function useTheme() {
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem('verso_theme') || 'system'
+    try {
+      return localStorage.getItem('verso_theme') || 'system'
+    } catch {
+      return 'system'
+    }
   })
 
   useEffect(() => {
@@ -29,7 +33,11 @@ export function useTheme() {
     }
 
     applyTheme(theme)
-    localStorage.setItem('verso_theme', theme)
+    try {
+      localStorage.setItem('verso_theme', theme)
+    } catch {
+      // Storage unavailable (e.g. private mode) — theme still applies for this session
+    }
 
     const handleSystemChange = (e) => {
       if (theme === 'system') {

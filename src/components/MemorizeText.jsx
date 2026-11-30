@@ -6,84 +6,77 @@ import { getHiddenWordIndices } from '../lib/memorization/hideWords'
 import { calculateWordVisibility } from '../lib/memorization/firstLetters'
 
 export default function MemorizeText({ text, mode, sliderValue, revealDuration = 5, fontSize = 15, wrapLines = true }) {
-  // We need deterministic shuffling per text chunk for the eraser mode
-  // so the hidden words don't jump around when the slider moves.
-  const [shuffledWordIndices, setShuffledWordIndices] = useState([])
-  const [revealedIndices, setRevealedIndices] = useState(new Set())
-  const timeoutsRef = useRef(new Map())
-  
   const tokens = useMemo(() => {
     return tokenizeText(text)
   }, [text])
 
-  // Get total number of words and generate a shuffled list of their indices
-  useEffect(() => {
-    const wordIndices = getWordIndices(tokens)
-    setShuffledWordIndices(shuffleArray(wordIndices))
-    setRevealedIndices(new Set())
-    timeoutsRef.current.forEach((timer) => clearTimeout(timer))
-    timeoutsRef.current.clear()
-  }, [tokens])
+  // We need a stable shuffle per text so hidden words don't jump around when
+  // the slider moves. Recomputed during render when the text changes
+  // ("adjust state on prop change" pattern) instead of in an effect, so the
+  // first frame never flashes the full, unhidden text.
+  const [shuffledWordIndices, setShuffledWordIndices] = useState(() => shuffleArray(getWordIndices(tokens)))
+  const [revealedIndices, setRevealedIndices] = useState(() => new Set())
+  const [prevTokens, setPrevTokens] = useState(tokens)
+  const [prevMode, setPrevMode] = useState(mode)
+  const timeoutsRef = useRef(new Map())
 
-  // Reset revealed words and clear timers when mode changes
-  useEffect(() => {
+  if (tokens !== prevTokens) {
+    setPrevTokens(tokens)
+    setShuffledWordIndices(shuffleArray(getWordIndices(tokens)))
     setRevealedIndices(new Set())
-    timeoutsRef.current.forEach((timer) => clearTimeout(timer))
-    timeoutsRef.current.clear()
-  }, [mode])
+  }
+  if (mode !== prevMode) {
+    setPrevMode(mode)
+    setRevealedIndices(new Set())
+  }
 
-  // Cleanup all active timeouts on unmount
+  // Cancel pending auto-hide timers when the text or mode changes, and on unmount
   useEffect(() => {
     const timeouts = timeoutsRef.current
     return () => {
       timeouts.forEach((timer) => clearTimeout(timer))
       timeouts.clear()
     }
-  }, [])
+  }, [tokens, mode])
 
-  const toggleRevealWord = (index) => {
+  const clearWordTimer = (index) => {
+    const timer = timeoutsRef.current.get(index)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timeoutsRef.current.delete(index)
+    }
+  }
+
+  const hideWord = (index) => {
+    clearWordTimer(index)
     setRevealedIndices((prev) => {
+      if (!prev.has(index)) return prev
       const next = new Set(prev)
-      if (next.has(index)) {
-        // If clicked again while revealed, hide immediately and cancel timer
-        if (timeoutsRef.current.has(index)) {
-          clearTimeout(timeoutsRef.current.get(index))
-          timeoutsRef.current.delete(index)
-        }
-        next.delete(index)
-      } else {
-        // Reveal word
-        next.add(index)
-
-        // Clear existing timer for this index if any
-        if (timeoutsRef.current.has(index)) {
-          clearTimeout(timeoutsRef.current.get(index))
-        }
-
-        // If revealDuration > 0, auto-hide after revealDuration seconds
-        if (revealDuration > 0) {
-          const timerId = setTimeout(() => {
-            setRevealedIndices((current) => {
-              const updated = new Set(current)
-              updated.delete(index)
-              return updated
-            })
-            timeoutsRef.current.delete(index)
-          }, revealDuration * 1000)
-
-          timeoutsRef.current.set(index, timerId)
-        }
-      }
+      next.delete(index)
       return next
     })
   }
 
-  const renderTokens = () => {
-    if (shuffledWordIndices.length === 0 && tokens.length > 0) {
-      // Fallback before shuffle happens
-      return tokens.map((t, i) => <span key={i}>{t.value}</span>)
+  // Side effects (timers) live here, not inside the setState updater:
+  // React may call updaters twice (StrictMode), which used to create orphan timers.
+  const toggleRevealWord = (index) => {
+    if (revealedIndices.has(index)) {
+      // Clicked again while revealed: hide immediately and cancel timer
+      hideWord(index)
+      return
     }
 
+    clearWordTimer(index)
+    setRevealedIndices((prev) => new Set(prev).add(index))
+
+    // If revealDuration > 0, auto-hide after revealDuration seconds
+    if (revealDuration > 0) {
+      const timerId = setTimeout(() => hideWord(index), revealDuration * 1000)
+      timeoutsRef.current.set(index, timerId)
+    }
+  }
+
+  const renderTokens = () => {
     const hiddenIndices = getHiddenWordIndices(shuffledWordIndices, sliderValue)
 
     return tokens.map((token, index) => {

@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react'
-import { Home, User, BookOpen, Check } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { Home, User, BookOpen, Check, AlertCircle } from 'lucide-react'
 import clsx from 'clsx'
 import InputView from './components/InputView'
 import PracticeView from './components/PracticeView'
@@ -10,6 +10,7 @@ import { useLibrary } from './hooks/useLibrary'
 import { useTheme } from './hooks/useTheme'
 import { useSettings } from './hooks/useSettings'
 import { parseAndFetchPoem } from './lib/shareParser'
+import { findPoemByText } from './lib/poemSignature'
 
 function App() {
   const { 
@@ -24,7 +25,6 @@ function App() {
   const { theme, setTheme } = useTheme()
   const { 
     sliderStep, 
-    setSliderStep, 
     revealDuration, 
     setRevealDuration,
     fontSize,
@@ -38,14 +38,21 @@ function App() {
   const [activePoem, setActivePoem] = useState(null)
   const [toastMessage, setToastMessage] = useState(null)
 
-  const showToast = (msg) => {
-    setToastMessage(msg)
+  const showToast = (text, type = 'success') => {
+    const toast = { text, type }
+    setToastMessage(toast)
     setTimeout(() => {
-      setToastMessage(prev => (prev === msg ? null : prev))
+      setToastMessage(prev => (prev === toast ? null : prev))
     }, 4000)
   }
   
+  // Open a shared poem from ?p=... / ?share=... once on startup.
+  // The ref guards against StrictMode running the effect twice in dev.
+  const handledShareRef = useRef(false)
   useEffect(() => {
+    if (handledShareRef.current) return
+    handledShareRef.current = true
+
     const params = new URLSearchParams(window.location.search)
     const hasShareParam = 
       params.get('p') || 
@@ -55,17 +62,28 @@ function App() {
       parseAndFetchPoem(window.location.search)
         .then((result) => {
           if (result.text) {
-            const newId = addPoem(result.text, result.title || '')
-            window.history.replaceState({}, document.title, window.location.pathname)
-            setActivePoem({ id: newId, text: result.text, title: result.title || '' })
+            // Don't create a duplicate if this poem is already in the library
+            const existing = findPoemByText(poems, result.text)
+            if (existing) {
+              setActivePoem(existing)
+            } else {
+              const newId = addPoem(result.text, result.title || '')
+              setActivePoem({ id: newId, text: result.text, title: result.title || '' })
+            }
             setRoute('practice')
             setActiveTab('main')
           }
         })
         .catch((err) => {
           console.error('Failed to parse shared item from URL', err)
+          showToast(err.message || 'Не удалось открыть ссылку', 'error')
+        })
+        .finally(() => {
+          window.history.replaceState({}, document.title, window.location.pathname)
         })
     }
+    // Runs once on mount: poems/addPoem are read from the first render on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleSavePoem = ({ text, title }) => {
@@ -110,8 +128,6 @@ function App() {
             theme={theme}
             setTheme={setTheme}
             poemsCount={poems.length}
-            sliderStep={sliderStep}
-            setSliderStep={setSliderStep}
             revealDuration={revealDuration}
             setRevealDuration={setRevealDuration}
             fontSize={fontSize}
@@ -125,9 +141,7 @@ function App() {
           <CatalogView 
             userPoems={poems}
             onPractice={({ title, text }) => {
-              const normalizeSig = (s) => (s || '').toLowerCase().replace(/[^a-zа-яё0-9]/gi, '').slice(0, 80)
-              const targetSig = normalizeSig(text)
-              const existing = poems.find((p) => normalizeSig(p.text) === targetSig)
+              const existing = findPoemByText(poems, text)
 
               if (existing) {
                 setActivePoem(existing)
@@ -197,8 +211,12 @@ function App() {
 
       {toastMessage && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs sm:text-sm font-medium shadow-xl flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
-          <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
-          <span>{toastMessage}</span>
+          {toastMessage.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-red-400 dark:text-red-600 shrink-0" />
+          ) : (
+            <Check className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+          )}
+          <span>{toastMessage.text}</span>
         </div>
       )}
 
