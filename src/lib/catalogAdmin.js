@@ -114,3 +114,24 @@ export async function moveCollection(client, collections, id, direction) {
     check(error, 'Не удалось переставить вкладку.')
   }
 }
+
+function tagFunctionError(error, message) {
+  if (error?.code === 'PGRST202' || /admin_(rename|delete)_tag/.test(error?.message || '')) {
+    throw new Error('Управление темами ещё не настроено: выполните supabase/admin_tags.sql.')
+  }
+  check(error, message)
+}
+
+/** Renames (or merges) a theme in every catalog poem. Returns the number of poems changed. */
+export async function renameTag(client, oldTag, newTag) {
+  const { data, error } = await client.rpc('admin_rename_tag', { p_old: oldTag, p_new: newTag })
+  tagFunctionError(error, 'Не удалось переименовать тему.')
+  return Number(data) || 0
+}
+
+/** Removes a theme from every catalog poem (the poems stay). */
+export async function deleteTag(client, tag) {
+  const { data, error } = await client.rpc('admin_delete_tag', { p_tag: tag })
+  tagFunctionError(error, 'Не удалось удалить тему.')
+  return Number(data) || 0
+}

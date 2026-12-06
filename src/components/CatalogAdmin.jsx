@@ -9,7 +9,10 @@ import {
   saveCollection,
   deleteCollection,
   moveCollection,
+  renameTag,
+  deleteTag,
 } from '../lib/catalogAdmin'
+import { pluralRu } from '../lib/format'
 
 const inputCls = "w-full px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 text-[15px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-ink dark:focus:border-ink-bright"
 const primaryBtn = "flex items-center justify-center gap-2 h-11 px-5 rounded-xl font-semibold text-sm text-white bg-ink hover:bg-ink-hover transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default"
@@ -72,12 +75,38 @@ function ErrorNote({ text }) {
 }
 
 /** Add or edit a catalog poem. `poem` is null for a new one. */
-export function PoemEditor({ poem, collections, defaultCollectionId, getClient, onClose, onSaved }) {
+function ChipToggle({ on, onClick, children }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={clsx(
+        "h-9 px-3.5 rounded-xl text-sm font-medium border cursor-pointer transition-colors",
+        on
+          ? "bg-ink-soft text-ink border-ink/30 dark:bg-ink-deep dark:text-ink-bright dark:border-ink-bright/30"
+          : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800"
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function PoemEditor({ poem, collections, allTags = [], defaultCollectionId, defaultTag, getClient, onClose, onSaved }) {
   const isNew = !poem?.id
   const [author, setAuthor] = useState(poem?.author || '')
   const [title, setTitle] = useState(poem?.title || '')
   const [text, setText] = useState(poem?.text || '')
-  const [tags, setTags] = useState((poem?.tags || []).join(', '))
+  const [tags, setTags] = useState(() => parseTags([...(poem?.tags || []), ...(defaultTag && !poem ? [defaultTag] : [])].join(',')))
+  const [newTag, setNewTag] = useState('')
+  const tagOptions = [...new Set([...allTags, ...tags])]
+  const toggleTag = (tag) => setTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]))
+  const addNewTag = () => {
+    const added = parseTags(newTag)
+    if (added.length) setTags((prev) => parseTags([...prev, ...added].join(',')))
+    setNewTag('')
+  }
   const [popularity, setPopularity] = useState(poem?.popularity ?? '')
   const [selected, setSelected] = useState(() => new Set(defaultCollectionId ? [defaultCollectionId] : []))
   const [loadingTabs, setLoadingTabs] = useState(!isNew && collections.length > 0)
@@ -119,7 +148,7 @@ export function PoemEditor({ poem, collections, defaultCollectionId, getClient, 
         author,
         title,
         text,
-        tags: parseTags(tags),
+        tags: parseTags([...tags, newTag].join(',')),
         popularity: popularity === '' ? undefined : Number(popularity),
       }, [...selected])
       onSaved(isNew ? 'Стих добавлен в каталог' : 'Изменения сохранены')
@@ -185,9 +214,34 @@ export function PoemEditor({ poem, collections, defaultCollectionId, getClient, 
           onChange={(e) => setText(e.target.value)}
         />
       </Field>
-      <Field label="Темы" hint="Через запятую: зима, природа, школа">
-        <input className={clsx(inputCls, "h-11")} value={tags} onChange={(e) => setTags(e.target.value)} />
-      </Field>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Темы</span>
+        {tagOptions.length > 0 && (
+          <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
+            {tagOptions.map((tag) => (
+              <ChipToggle key={tag} on={tags.includes(tag)} onClick={() => toggleTag(tag)}>{tag}</ChipToggle>
+            ))}
+          </div>
+        )}
+        <div className="flex gap-2">
+          <input
+            className={clsx(inputCls, "h-10 flex-1")}
+            value={newTag}
+            placeholder="Новая тема"
+            maxLength={40}
+            onChange={(e) => setNewTag(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addNewTag()
+              }
+            }}
+          />
+          <button type="button" className={clsx(ghostBtn, "h-10")} onClick={addNewTag} disabled={!newTag.trim()}>
+            Добавить
+          </button>
+        </div>
+      </div>
       <Field label="Популярность" hint="Чем больше, тем выше в «Популярных». Классика — около 1000.">
         <input className={clsx(inputCls, "h-11")} type="number" min="0" inputMode="numeric" value={popularity} onChange={(e) => setPopularity(e.target.value)} placeholder="0" />
       </Field>
@@ -199,25 +253,9 @@ export function PoemEditor({ poem, collections, defaultCollectionId, getClient, 
             <span className="flex items-center gap-2 text-sm text-zinc-500"><Loader2 className="w-4 h-4 animate-spin" /> Загружаем…</span>
           ) : (
             <div className="flex flex-wrap gap-2">
-              {collections.map((c) => {
-                const on = selected.has(c.id)
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => toggle(c.id)}
-                    className={clsx(
-                      "h-9 px-3.5 rounded-xl text-sm font-medium border cursor-pointer transition-colors",
-                      on
-                        ? "bg-ink-soft text-ink border-ink/30 dark:bg-ink-deep dark:text-ink-bright dark:border-ink-bright/30"
-                        : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-800"
-                    )}
-                  >
-                    {c.title}
-                  </button>
-                )
-              })}
+              {collections.map((c) => (
+                <ChipToggle key={c.id} on={selected.has(c.id)} onClick={() => toggle(c.id)}>{c.title}</ChipToggle>
+              ))}
             </div>
           )}
         </div>
@@ -330,6 +368,88 @@ export function CollectionEditor({ collection, collections, getClient, onClose, 
         Чтобы добавить стих во вкладку, откройте его через «Изменить» и отметьте вкладку.
       </p>
 
+      <ErrorNote text={error} />
+    </Modal>
+  )
+}
+
+/** Rename or delete a theme (tag) in every catalog poem. */
+export function TagEditor({ tag, getClient, onClose, onSaved }) {
+  const [name, setName] = useState(tag)
+  const [busy, setBusy] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [error, setError] = useState(null)
+
+  const poemsWord = (n) => `${n} ${pluralRu(n, ['стихе', 'стихах', 'стихах'])}`
+
+  const handleRename = async () => {
+    const next = parseTags(name)[0]
+    if (!next) {
+      setError('Введите название темы.')
+      return
+    }
+    if (next === tag) {
+      onClose()
+      return
+    }
+    setError(null)
+    setBusy('save')
+    try {
+      const client = await getClient()
+      const n = await renameTag(client, tag, next)
+      onSaved(`Тема переименована в ${poemsWord(n)}`, { tag: next })
+    } catch (err) {
+      setError(err.message)
+      setBusy(null)
+    }
+  }
+
+  const handleDelete = async () => {
+    setError(null)
+    setBusy('delete')
+    try {
+      const client = await getClient()
+      const n = await deleteTag(client, tag)
+      onSaved(`Тема убрана из ${n} ${pluralRu(n, ['стиха', 'стихов', 'стихов'])}`, { tag: null })
+    } catch (err) {
+      setError(err.message)
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Modal
+      title="Тема каталога"
+      onClose={onClose}
+      footer={confirmDelete ? (
+        <>
+          <span className="flex-1 text-sm text-zinc-700 dark:text-zinc-300">Убрать тему у всех стихов? Сами стихи останутся.</span>
+          <button type="button" className={ghostBtn} onClick={() => setConfirmDelete(false)} disabled={Boolean(busy)}>Нет</button>
+          <button type="button" className={dangerBtn} onClick={handleDelete} disabled={Boolean(busy)}>
+            {busy === 'delete' && <Loader2 className="w-4 h-4 animate-spin" />}
+            Удалить
+          </button>
+        </>
+      ) : (
+        <>
+          <button type="button" className={clsx(dangerBtn, "px-3")} onClick={() => setConfirmDelete(true)} aria-label="Удалить тему" disabled={Boolean(busy)}>
+            <Trash2 className="w-4 h-4" />
+          </button>
+          <span className="flex-1" />
+          <button type="button" className={ghostBtn} onClick={onClose}>Отмена</button>
+          <button type="button" className={primaryBtn} onClick={handleRename} disabled={Boolean(busy)}>
+            {busy === 'save' && <Loader2 className="w-4 h-4 animate-spin" />}
+            Сохранить
+          </button>
+        </>
+      )}
+    >
+      <Field label="Название" hint="Если такая тема уже есть, темы объединятся.">
+        <input className={clsx(inputCls, "h-11")} value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <p className="text-sm text-zinc-600 dark:text-zinc-400">
+        Темы хранятся в самих стихах. Чтобы добавить стих в тему, откройте его карандашом и отметьте тему.
+      </p>
       <ErrorNote text={error} />
     </Modal>
   )

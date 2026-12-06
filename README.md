@@ -117,7 +117,7 @@ Verso
 
 ## 🛠️ Админ: каталог, вкладки, статистика
 
-1. **Supabase → SQL Editor:** выполнить `supabase/admin_schema.sql`.
+1. **Supabase → SQL Editor:** выполнить `supabase/admin_schema.sql`, затем `supabase/admin_tags.sql` (управление темами).
 2. Войти в приложение своим аккаунтом, затем в SQL Editor назначить себя админом:
    ```sql
    INSERT INTO public.app_admins (user_id)

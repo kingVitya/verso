@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import { fetchCatalogPoems, fetchCatalogMetadata, fetchCatalogCollections, fetchCollectionPoems } from '../lib/supabase'
-import { PoemEditor, CollectionEditor } from './CatalogAdmin'
+import { PoemEditor, CollectionEditor, TagEditor } from './CatalogAdmin'
 import {
   generateCatalogCacheKey,
   getCachedCatalogPage,
@@ -160,6 +160,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   // Admin editors: { poem } / { collection }; poem/collection null = create new
   const [poemEditor, setPoemEditor] = useState(null)
   const [collectionEditor, setCollectionEditor] = useState(null)
+  const [tagEditor, setTagEditor] = useState(null)
 
   // Any filter change starts from the first page again, in the same render
   // as the filter update (an effect would fire one wasted request).
@@ -224,7 +225,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   }, [])
 
   // A tab deleted by the admin (or gone after a refresh) falls back to "all"
-  if (selectedCollection !== 'all' && collections.length > 0 && !activeCollection) {
+  if (selectedCollection !== 'all' && !activeCollection) {
     setSelectedCollection('all')
   }
 
@@ -314,6 +315,12 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   const handleAdminSaved = (message, newCollectionId) => {
     setPoemEditor(null)
     setCollectionEditor(null)
+    setTagEditor(null)
+    // Tag renamed or deleted: follow it or go back to all themes
+    if (newCollectionId && typeof newCollectionId === 'object' && 'tag' in newCollectionId) {
+      setSelectedTag(newCollectionId.tag || 'all')
+      newCollectionId = undefined
+    }
     onNotify(message)
     clearCatalogCache()
     loadMetadata()
@@ -515,6 +522,19 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
           </div>
         )}
 
+        {admin && selectedTag !== 'all' && (
+          <div className="flex justify-end -mt-1">
+            <button
+              type="button"
+              onClick={() => setTagEditor({ tag: selectedTag })}
+              className="flex items-center gap-1.5 h-9 px-2.5 rounded-lg text-sm font-medium text-ink dark:text-ink-bright hover:bg-ink-soft dark:hover:bg-ink-deep cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Тема «{selectedTag}»
+            </button>
+          </div>
+        )}
+
         {hasActiveFilters && !isFirstPageLoading && (
           <div className="flex items-center justify-between gap-2 px-1 text-sm">
             <span className="text-zinc-600 dark:text-zinc-400">
@@ -659,7 +679,9 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
         <PoemEditor
           poem={poemEditor.poem}
           collections={collections}
+          allTags={metadata.tags}
           defaultCollectionId={poemEditor.poem ? null : activeCollection?.id}
+          defaultTag={selectedTag !== 'all' ? selectedTag : null}
           getClient={admin.getClient}
           onClose={() => setPoemEditor(null)}
           onSaved={handleAdminSaved}
@@ -672,6 +694,15 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
           collections={collections}
           getClient={admin.getClient}
           onClose={() => setCollectionEditor(null)}
+          onSaved={handleAdminSaved}
+        />
+      )}
+
+      {admin && tagEditor && (
+        <TagEditor
+          tag={tagEditor.tag}
+          getClient={admin.getClient}
+          onClose={() => setTagEditor(null)}
           onSaved={handleAdminSaved}
         />
       )}
