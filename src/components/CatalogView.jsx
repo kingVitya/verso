@@ -9,22 +9,27 @@ import {
   RefreshCw,
   ChevronDown,
   Loader2,
+  Pencil,
 } from 'lucide-react'
 import clsx from 'clsx'
-import { fetchCatalogPoems, fetchCatalogMetadata } from '../lib/supabase'
+import { fetchCatalogPoems, fetchCatalogMetadata, fetchCatalogCollections, fetchCollectionPoems } from '../lib/supabase'
+import { PoemEditor, CollectionEditor } from './CatalogAdmin'
 import {
   generateCatalogCacheKey,
   getCachedCatalogPage,
   setCachedCatalogPage,
   getCachedCatalogMetadata,
   setCachedCatalogMetadata,
-  clearCatalogCache
+  clearCatalogCache,
+  filterCollectionPoems,
 } from '../lib/catalogCache'
 import { poemTextSignature } from '../lib/poemSignature'
 import { pluralRu } from '../lib/format'
 
 const PAGE_SIZE = 20
 const AUTHOR_LIST_LIMIT = 200
+
+const COLLECTIONS_CACHE_KEY = 'collections_list'
 
 const SORT_OPTIONS = [
   { id: 'popularity', label: 'Популярные' },
@@ -128,7 +133,7 @@ function AuthorPicker({ authors, counts, totalCount, selected, onSelect, onClose
   )
 }
 
-export default function CatalogView({ onPractice, onAddToLibrary, userPoems = [] }) {
+export default function CatalogView({ onPractice, onAddToLibrary, userPoems = [], admin = null, onNotify = () => {} }) {
   const [poems, setPoems] = useState([])
   const [totalCount, setTotalCount] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -142,6 +147,19 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   const [selectedTag, setSelectedTagState] = useState('all')
   const [sortBy, setSortByState] = useState('popularity')
   const [page, setPage] = useState(1)
+
+  // Catalog tabs: 'all' or a collection id
+  const [collections, setCollections] = useState(() => getCachedCatalogPage(COLLECTIONS_CACHE_KEY) || [])
+  const [selectedCollection, setSelectedCollectionState] = useState('all')
+  const setSelectedCollection = (value) => {
+    setSelectedCollectionState(value)
+    setPage(1)
+  }
+  const activeCollection = collections.find((c) => c.id === selectedCollection) || null
+
+  // Admin editors: { poem } / { collection }; poem/collection null = create new
+  const [poemEditor, setPoemEditor] = useState(null)
+  const [collectionEditor, setCollectionEditor] = useState(null)
 
   // Any filter change starts from the first page again, in the same render
   // as the filter update (an effect would fire one wasted request).
@@ -192,6 +210,24 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     }
   }, [])
 
+  const loadCollections = async () => {
+    const list = await fetchCatalogCollections()
+    setCollections(list)
+    setCachedCatalogPage(COLLECTIONS_CACHE_KEY, list)
+    return list
+  }
+
+  useEffect(() => {
+    if (!getCachedCatalogPage(COLLECTIONS_CACHE_KEY)) {
+      loadCollections()
+    }
+  }, [])
+
+  // A tab deleted by the admin (or gone after a refresh) falls back to "all"
+  if (selectedCollection !== 'all' && collections.length > 0 && !activeCollection) {
+    setSelectedCollection('all')
+  }
+
   // Load a page (cache first). Page 1 replaces the list, later pages append ("Показать ещё").
   useEffect(() => {
     let isCancelled = false
@@ -209,7 +245,31 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
       setTotalCount(result.totalCount)
     }
 
+    // A tab is loaded whole once, then filtered and paged on the client
+    const loadCollectionPage = async () => {
+      const cacheKey = `collection_${selectedCollection}`
+      let all = getCachedCatalogPage(cacheKey)
+      if (!all) {
+        setLoading(true)
+        try {
+          all = await fetchCollectionPoems(selectedCollection)
+          setCachedCatalogPage(cacheKey, all)
+        } catch (e) {
+          console.warn('Failed to load collection', e)
+          all = []
+        }
+      }
+      if (isCancelled) return
+      const filtered = filterCollectionPoems(all, filters)
+      setPoems(filtered.slice(0, page * PAGE_SIZE))
+      setTotalCount(filtered.length)
+      setLoading(false)
+    }
+
     const loadPage = async () => {
+      if (selectedCollection !== 'all') {
+        return loadCollectionPage()
+      }
       const cacheKey = generateCatalogCacheKey(filters)
       const cached = getCachedCatalogPage(cacheKey)
       if (cached) {
@@ -240,11 +300,26 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
     return () => {
       isCancelled = true
     }
-  }, [page, debouncedQuery, selectedAuthor, selectedTag, sortBy, reloadKey])
+  }, [page, debouncedQuery, selectedAuthor, selectedTag, sortBy, selectedCollection, reloadKey])
 
   const handleRetry = () => {
     clearCatalogCache()
     loadMetadata()
+    loadCollections()
+    setPage(1)
+    setReloadKey((k) => k + 1)
+  }
+
+  // After an admin change: drop caches so the edit shows up right away
+  const handleAdminSaved = (message, newCollectionId) => {
+    setPoemEditor(null)
+    setCollectionEditor(null)
+    onNotify(message)
+    clearCatalogCache()
+    loadMetadata()
+    loadCollections().then(() => {
+      if (typeof newCollectionId === 'number') setSelectedCollection(newCollectionId)
+    })
     setPage(1)
     setReloadKey((k) => k + 1)
   }
@@ -279,6 +354,12 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
   })
 
   const hasActiveFilters = debouncedQuery !== '' || selectedAuthor !== 'all' || selectedTag !== 'all'
+  const tabClass = (isActive) => clsx(
+    "whitespace-nowrap h-10 px-4 rounded-full text-sm font-semibold transition-colors cursor-pointer shrink-0",
+    isActive
+      ? "bg-ink text-white dark:bg-ink-bright dark:text-zinc-900"
+      : "bg-ink-soft/60 text-ink hover:bg-ink-soft dark:bg-ink-deep/60 dark:text-ink-bright dark:hover:bg-ink-deep"
+  )
   const hasMore = poems.length < totalCount
   const isFirstPageLoading = loading && page === 1
 
@@ -298,9 +379,74 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
 
   return (
     <div className="flex flex-col gap-4">
-      <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100 px-1">
-        Каталог
-      </h2>
+      <div className="flex items-center justify-between gap-3 px-1">
+        <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100">
+          Каталог
+        </h2>
+        {admin && (
+          <button
+            type="button"
+            onClick={() => setPoemEditor({ poem: null })}
+            className="flex items-center gap-1.5 h-10 px-3.5 rounded-xl text-sm font-semibold text-white bg-ink hover:bg-ink-hover cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Стих</span>
+          </button>
+        )}
+      </div>
+
+      {(collections.length > 0 || admin) && (
+        <div className="flex items-center overflow-x-auto gap-2 hide-scrollbar -mx-4 px-4" role="tablist" aria-label="Вкладки каталога">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedCollection === 'all'}
+            onClick={() => setSelectedCollection('all')}
+            className={tabClass(selectedCollection === 'all')}
+          >
+            Все стихи
+          </button>
+          {collections.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              role="tab"
+              aria-selected={selectedCollection === c.id}
+              onClick={() => setSelectedCollection(c.id)}
+              className={tabClass(selectedCollection === c.id)}
+            >
+              {c.title}
+            </button>
+          ))}
+          {admin && (
+            <button
+              type="button"
+              onClick={() => setCollectionEditor({ collection: null })}
+              aria-label="Новая вкладка"
+              className="flex items-center gap-1 h-10 px-3.5 rounded-full text-sm font-medium border border-dashed border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Вкладка
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeCollection && (activeCollection.description || admin) && (
+        <div className="flex items-start justify-between gap-3 px-1 -mt-1">
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">{activeCollection.description}</p>
+          {admin && (
+            <button
+              type="button"
+              onClick={() => setCollectionEditor({ collection: activeCollection })}
+              className="shrink-0 flex items-center gap-1.5 h-9 px-2.5 -mr-1 rounded-lg text-sm font-medium text-ink dark:text-ink-bright hover:bg-ink-soft dark:hover:bg-ink-deep cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Вкладка
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Search and filters */}
       <div className="flex flex-col gap-2.5">
@@ -402,12 +548,14 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
         <div className="text-center py-14 flex flex-col items-center gap-2 px-4">
           <BookOpen className="w-10 h-10 text-zinc-300 dark:text-zinc-700 mb-1" strokeWidth={1.5} />
           <p className="font-medium text-zinc-900 dark:text-zinc-100">
-            {hasActiveFilters ? 'Ничего не нашлось' : 'Каталог не загрузился'}
+            {hasActiveFilters ? 'Ничего не нашлось' : activeCollection ? 'Во вкладке пока нет стихов' : 'Каталог не загрузился'}
           </p>
           <p className="text-sm text-zinc-600 dark:text-zinc-400 max-w-xs">
             {hasActiveFilters
               ? 'Проверьте написание или уберите часть фильтров.'
-              : 'Проверьте подключение к интернету и попробуйте ещё раз.'}
+              : activeCollection
+                ? (admin ? 'Откройте стих через «Изменить» и отметьте эту вкладку.' : 'Загляните позже.')
+                : 'Проверьте подключение к интернету и попробуйте ещё раз.'}
           </p>
           <button
             type="button"
@@ -471,6 +619,17 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
                         <span>В мои стихи</span>
                       </button>
                     )}
+
+                    {admin && (
+                      <button
+                        type="button"
+                        onClick={() => setPoemEditor({ poem })}
+                        aria-label={`Изменить «${poem.title}»`}
+                        className="ml-auto flex items-center justify-center w-10 h-10 rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </li>
               )
@@ -494,6 +653,27 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
             )}
           </div>
         </>
+      )}
+
+      {admin && poemEditor && (
+        <PoemEditor
+          poem={poemEditor.poem}
+          collections={collections}
+          defaultCollectionId={poemEditor.poem ? null : activeCollection?.id}
+          getClient={admin.getClient}
+          onClose={() => setPoemEditor(null)}
+          onSaved={handleAdminSaved}
+        />
+      )}
+
+      {admin && collectionEditor && (
+        <CollectionEditor
+          collection={collectionEditor.collection}
+          collections={collections}
+          getClient={admin.getClient}
+          onClose={() => setCollectionEditor(null)}
+          onSaved={handleAdminSaved}
+        />
       )}
 
       {isAuthorPickerOpen && (

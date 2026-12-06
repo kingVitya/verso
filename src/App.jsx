@@ -6,6 +6,8 @@ import PracticeView from './components/PracticeView'
 import LibraryView from './components/LibraryView'
 import ProfileView from './components/ProfileView'
 import CatalogView from './components/CatalogView'
+import AdminView from './components/AdminView'
+import { startUsageTracking, trackPracticeSession, setUsageAccessToken } from './lib/usageTracker'
 import { useLibrary, LAST_EXPORT_KEY } from './hooks/useLibrary'
 import { useTheme } from './hooks/useTheme'
 import { useSettings } from './hooks/useSettings'
@@ -40,6 +42,14 @@ function App() {
     importLibrary
   } = useLibrary()
   const account = useAccount({ poems, poemsRef, replacePoems, clearLibrary })
+
+  // Anonymous active-time statistics (production only)
+  useEffect(() => {
+    startUsageTracking()
+  }, [])
+  useEffect(() => {
+    setUsageAccessToken(account.accessToken)
+  }, [account.accessToken])
   const { theme, setTheme } = useTheme()
   const {
     sliderStep,
@@ -51,7 +61,7 @@ function App() {
     setWrapLines
   } = useSettings()
 
-  // activeTab: which bottom tab is selected ('main' | 'catalog' | 'settings')
+  // activeTab: which bottom tab is selected ('main' | 'catalog' | 'settings' | 'admin')
   // route: what the "main" tab shows ('library' | 'input' | 'practice')
   const [activeTab, setActiveTab] = useState('main')
   const [route, setRoute] = useState('library')
@@ -243,7 +253,7 @@ function App() {
         "max-w-3xl w-full mx-auto p-4 sm:p-6",
         showTabBar ? "pb-28 sm:pb-24" : "pb-10"
       )}>
-        {activeTab === 'settings' && (
+        {(activeTab === 'settings' || (activeTab === 'admin' && !account.isAdmin)) && (
           <ProfileView
             theme={theme}
             setTheme={setTheme}
@@ -257,7 +267,12 @@ function App() {
             onExport={handleExport}
             onImport={importLibrary}
             account={account}
+            onOpenAdmin={() => setActiveTab('admin')}
           />
+        )}
+
+        {activeTab === 'admin' && account.isAdmin && (
+          <AdminView getClient={account.getClient} onBack={() => setActiveTab('settings')} />
         )}
 
         {/* The catalog stays mounted so search, filters and loaded pages
@@ -266,6 +281,8 @@ function App() {
         <div hidden={activeTab !== 'catalog'}>
           <CatalogView
             userPoems={poems}
+            admin={account.isAdmin ? { getClient: account.getClient } : null}
+            onNotify={(text) => showToast(text)}
             onPractice={({ title, text }) => {
               const existing = findPoemByText(poems, text)
               if (existing) {
@@ -333,6 +350,7 @@ function App() {
                 wrapLines={wrapLines}
                 onCompleteSession={() => {
                   recordPracticeSession(activePoem.id)
+                  trackPracticeSession()
                   showToast('Повтор засчитан')
                 }}
               />
@@ -379,7 +397,7 @@ function App() {
               { id: 'catalog', label: 'Каталог', icon: BookOpen },
               { id: 'settings', label: 'Настройки', icon: Settings },
             ].map(({ id, label, icon: Icon }) => {
-              const isActive = activeTab === id
+              const isActive = activeTab === id || (id === 'settings' && activeTab === 'admin')
               return (
                 <button
                   key={id}

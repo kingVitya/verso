@@ -83,6 +83,7 @@ export default function ProfileView({
   onExport = () => {},
   onImport = () => {},
   account = null,
+  onOpenAdmin = () => {},
 }) {
   const [backupMessage, setBackupMessage] = useState(null)
   const fileInputRef = useRef(null)
@@ -221,6 +222,18 @@ export default function ProfileView({
       </Section>
 
       {account && <AccountSection account={account} poemsCount={poemsCount} />}
+
+      {account?.isAdmin && (
+        <Section title="Администратор" description="Статистика приложения. Править каталог можно прямо во вкладке «Каталог».">
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="flex items-center justify-center gap-2 h-11 px-4 rounded-xl font-semibold text-sm text-white bg-ink hover:bg-ink-hover transition-colors active:scale-[0.98] cursor-pointer"
+          >
+            Открыть статистику
+          </button>
+        </Section>
+      )}
 
       <Section
         title="Копия библиотеки"

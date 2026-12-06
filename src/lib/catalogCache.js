@@ -124,3 +124,27 @@ export function clearCatalogCache() {
     // Ignore storage issues
   }
 }
+
+/**
+ * Filters and sorts a tab's poems on the client (tabs are small, so they
+ * are loaded whole). Mirrors the server-side catalog search: every word must
+ * appear in the title, author or text.
+ */
+export function filterCollectionPoems(poems, { searchQuery = '', selectedAuthor = 'all', selectedTag = 'all', sortBy = 'popularity' } = {}) {
+  const words = (searchQuery || '').toLowerCase().replace(/[(),]/g, ' ').split(/\s+/).filter(Boolean)
+  const list = poems.filter((p) => {
+    if (selectedAuthor !== 'all' && p.author !== selectedAuthor) return false
+    if (selectedTag !== 'all' && !(p.tags || []).includes(selectedTag)) return false
+    if (words.length) {
+      const hay = `${p.title} ${p.author} ${p.text}`.toLowerCase()
+      return words.every((w) => hay.includes(w))
+    }
+    return true
+  })
+  const byRu = (a, b) => String(a || '').localeCompare(String(b || ''), 'ru')
+  if (sortBy === 'author') list.sort((a, b) => byRu(a.author, b.author) || byRu(a.title, b.title))
+  else if (sortBy === 'title') list.sort((a, b) => byRu(a.title, b.title) || byRu(a.author, b.author))
+  else if (sortBy === 'newest') list.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+  // 'popularity' inside a tab keeps the order the admin added poems in
+  return list
+}

@@ -110,6 +110,21 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
   const user = session?.user || null
   const userId = user?.id || null
 
+  // Admin rights are checked by the database (is_admin); this only decides
+  // whether to show admin tools. Every admin write is re-checked by RLS.
+  const [adminFor, setAdminFor] = useState(null)
+  useEffect(() => {
+    if (!client || !userId) return
+    let active = true
+    client.rpc('is_admin').then(({ data, error }) => {
+      if (active) setAdminFor(!error && data === true ? userId : null)
+    })
+    return () => {
+      active = false
+    }
+  }, [client, userId])
+  const isAdmin = Boolean(userId) && adminFor === userId
+
   // ---------------------------------------------------------------------------
   // Sync
   // ---------------------------------------------------------------------------
@@ -286,6 +301,9 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
 
   return {
     user,
+    isAdmin,
+    accessToken: session?.access_token || null,
+    getClient: loadClient,
     cameFromRedirect: redirect.isRedirect,
     authError,
     clearAuthError: () => setAuthError(null),

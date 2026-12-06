@@ -354,3 +354,44 @@ async function fetchCatalogMetadataPaged(headers) {
 
   return total > 0 ? buildMetadata(counts, tagList, total) : EMPTY_METADATA
 }
+
+const anonHeaders = () => ({
+  'apikey': SUPABASE_ANON_KEY,
+  'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+  'Accept': 'application/json',
+})
+
+/**
+ * Catalog tabs (collections), ordered as the admin arranged them.
+ * Returns [] if the table isn't deployed yet, so the catalog works without it.
+ */
+export async function fetchCatalogCollections() {
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/catalog_collections?select=id,title,description,position&order=position.asc,id.asc`,
+      { headers: anonHeaders() }
+    )
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data) ? data : []
+  } catch {
+    return []
+  }
+}
+
+/** All poems of one tab, in the order they were added to it. */
+export async function fetchCollectionPoems(collectionId) {
+  const params = new URLSearchParams({
+    select: 'position,poem:catalog_poems(id,title,author,text,tags,popularity,created_at)',
+    collection_id: `eq.${Number(collectionId)}`,
+    order: 'position.asc,added_at.asc',
+    limit: '1000',
+  })
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/catalog_collection_poems?${params}`, { headers: anonHeaders() })
+  if (!res.ok) throw new Error(`Failed to load collection: ${res.status}`)
+  const data = await res.json()
+  return (Array.isArray(data) ? data : [])
+    .map((row) => row.poem)
+    .filter(Boolean)
+    .map((poem) => ({ ...poem, text: normalizePoemText(poem.text) }))
+}
