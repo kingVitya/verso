@@ -5,6 +5,7 @@ import {
   MAX_COMPRESSED_LENGTH,
   MAX_DECOMPRESSED_LENGTH,
 } from '../shareParser'
+import { decompressUriBounded, DecompressionLimitError } from '../lzDecompressBounded'
 
 describe('parseAndFetchPoem', () => {
   it('throws an error for empty input', async () => {
@@ -64,5 +65,32 @@ describe('parseAndFetchPoem', () => {
     const compressed = LZString.compressToEncodedURIComponent(hugeText)
     expect(compressed.length).toBeLessThan(MAX_COMPRESSED_LENGTH)
     await expect(parseAndFetchPoem(`https://verso.app/?share=${compressed}`)).rejects.toThrow('превышают допустимый размер')
+  })
+
+  it('supports #share= URL fragments and $ characters in compressed payloads', async () => {
+    const poemData = {
+      title: 'Зимнее утро',
+      text: 'Мороз и солнце; день чудесный! $ 100%',
+    }
+    const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(poemData))
+    const fromUrl = await parseAndFetchPoem(`https://verso-school.vercel.app/#share=${compressed}`)
+    expect(fromUrl.title).toBe(poemData.title)
+    expect(fromUrl.text).toBe(poemData.text)
+
+    const fromHash = await parseAndFetchPoem(`#share=${compressed}`)
+    expect(fromHash.title).toBe(poemData.title)
+    expect(fromHash.text).toBe(poemData.text)
+  })
+
+  it('aborts early inside decompressUriBounded on huge LZW decompression bombs', () => {
+    const bomb = LZString.compressToEncodedURIComponent('А'.repeat(500_000))
+    expect(bomb.length).toBeLessThan(2000)
+    expect(() => decompressUriBounded(bomb, MAX_DECOMPRESSED_LENGTH)).toThrow(DecompressionLimitError)
+
+    const sample = JSON.stringify({ title: 'Тест', text: 'Строка 1\nСтрока 2 — $check' })
+    const encoded = LZString.compressToEncodedURIComponent(sample)
+    expect(decompressUriBounded(encoded, MAX_DECOMPRESSED_LENGTH)).toBe(sample)
+    expect(decompressUriBounded('', 100)).toBeNull()
+    expect(decompressUriBounded('!!!', 100)).toBeNull()
   })
 })

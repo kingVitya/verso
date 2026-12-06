@@ -1,4 +1,4 @@
-import LZString from 'lz-string'
+import { decompressUriBounded, DecompressionLimitError } from './lzDecompressBounded'
 import { fetchSharedPoemFromSupabase } from './supabase'
 
 export const MAX_COMPRESSED_LENGTH = 16000
@@ -25,12 +25,14 @@ export async function parseAndFetchPoem(input) {
 
   // 1. Try URL parsing
   try {
-    const urlString = raw.startsWith('http://') || raw.startsWith('https://') 
-      ? raw 
-      : `https://verso.app/${raw.startsWith('?') ? raw : '?' + raw}`
+    const urlString = raw.startsWith('http://') || raw.startsWith('https://')
+      ? raw
+      : `https://verso.app/${raw.startsWith('?') || raw.startsWith('#') ? raw : '?' + raw}`
     const url = new URL(urlString)
     shortId = url.searchParams.get('p')
-    compressedData = url.searchParams.get('share')
+    compressedData =
+      url.searchParams.get('share') ||
+      new URLSearchParams(url.hash.replace(/^#/, '')).get('share')
   } catch {
     // URL constructor failed, continue with regex parsing
   }
@@ -41,7 +43,7 @@ export async function parseAndFetchPoem(input) {
     if (pMatch) {
       shortId = pMatch[1]
     } else {
-      const shareMatch = raw.match(/[?&]share=([a-zA-Z0-9_.~+-]+)/)
+      const shareMatch = raw.match(/[?&#]share=([a-zA-Z0-9_.~+$-]+)/)
       if (shareMatch) {
         compressedData = shareMatch[1]
       } else if (/^[a-zA-Z0-9_-]{5,24}$/.test(raw)) {
@@ -72,8 +74,11 @@ export async function parseAndFetchPoem(input) {
     }
     let decompressed
     try {
-      decompressed = LZString.decompressFromEncodedURIComponent(compressedData)
+      decompressed = decompressUriBounded(compressedData, MAX_DECOMPRESSED_LENGTH)
     } catch (e) {
+      if (e instanceof DecompressionLimitError) {
+        throw new Error('Данные в ссылке превышают допустимый размер')
+      }
       console.warn('Failed to decompress LZString', e)
     }
     if (decompressed && decompressed.length > MAX_DECOMPRESSED_LENGTH) {

@@ -1,4 +1,5 @@
 // Small localStorage wrappers for sync bookkeeping.
+import { isValidPoemId } from './cloudSync'
 
 const TOMBSTONES_KEY = 'verso_tombstones'
 const SYNC_STATE_KEY = 'verso_sync_state'
@@ -32,7 +33,7 @@ export function readTombstones() {
   const cutoff = Date.now() - TOMBSTONE_TTL
   let pruned = false
   for (const [id, at] of Object.entries(tombs)) {
-    if (typeof at !== 'number' || at < cutoff) {
+    if (!isValidPoemId(id) || typeof at !== 'number' || at < cutoff) {
       delete tombs[id]
       pruned = true
     }
@@ -46,14 +47,16 @@ export function writeTombstones(tombs) {
 }
 
 export function addTombstone(id) {
+  if (!isValidPoemId(id)) return
   const tombs = readTombstones()
   tombs[id] = Date.now()
   writeTombstones(tombs)
 }
 
 export function removeTombstone(id) {
+  if (!isValidPoemId(id)) return
   const tombs = readTombstones()
-  if (id in tombs) {
+  if (Object.hasOwn(tombs, id)) {
     delete tombs[id]
     writeTombstones(tombs)
   }
@@ -63,10 +66,18 @@ export function removeTombstone(id) {
 export function readSyncState() {
   const state = readJson(SYNC_STATE_KEY, null)
   if (!state || typeof state.userId !== 'string') return null
+  const synced = {}
+  if (state.synced && typeof state.synced === 'object' && !Array.isArray(state.synced)) {
+    for (const [k, v] of Object.entries(state.synced)) {
+      if (isValidPoemId(k) && typeof v === 'number' && Number.isFinite(v)) {
+        synced[k] = v
+      }
+    }
+  }
   return {
     userId: state.userId,
     cursor: typeof state.cursor === 'string' ? state.cursor : null,
-    synced: state.synced && typeof state.synced === 'object' ? state.synced : {},
+    synced,
     lastSyncedAt: Number(state.lastSyncedAt) || null,
   }
 }

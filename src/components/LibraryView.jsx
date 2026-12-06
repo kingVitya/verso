@@ -16,6 +16,7 @@ import {
 import clsx from 'clsx'
 import LZString from 'lz-string'
 import { sharePoemToSupabase } from '../lib/supabase'
+import { MAX_COMPRESSED_LENGTH } from '../lib/shareParser'
 import { copyToClipboard } from '../lib/clipboard'
 import { pluralRu, relativeDayRu } from '../lib/format'
 
@@ -50,6 +51,7 @@ export default function LibraryView({
     setSharingPoemId(poem.id)
 
     let shareUrl = ''
+    let usedOfflineFallback = false
     try {
       const shortId = await sharePoemToSupabase(poem.text, poem.title, accessToken)
       shareUrl = `${window.location.origin}${window.location.pathname}?p=${shortId}`
@@ -60,16 +62,27 @@ export default function LibraryView({
         text: poem.text
       })
       const compressed = LZString.compressToEncodedURIComponent(payload)
-      shareUrl = `${window.location.origin}${window.location.pathname}?share=${compressed}`
+      if (compressed.length > MAX_COMPRESSED_LENGTH) {
+        onNotify('Не удалось создать ссылку: нет связи с сервером, а стих слишком длинный для автономной ссылки')
+        setSharingPoemId(null)
+        return
+      }
+      // Put compressed payload in URL fragment (#share=...) so poem text is never sent to server/CDN logs
+      shareUrl = `${window.location.origin}${window.location.pathname}#share=${compressed}`
+      usedOfflineFallback = true
     }
 
     const wasCopied = await copyToClipboard(shareUrl)
     if (wasCopied) {
-      onNotify('Ссылка скопирована')
+      onNotify(
+        usedOfflineFallback
+          ? 'Нет связи с сервером: скопирована автономная ссылка (текст внутри ссылки)'
+          : 'Ссылка скопирована'
+      )
     } else {
       // Safari blocks clipboard writes after an await (the tap "expires").
       // Show the link so the user can copy/share it with a fresh tap.
-      setSharePoemModal({ poem, url: shareUrl, copied: false })
+      setSharePoemModal({ poem, url: shareUrl, copied: false, isOfflineFallback: usedOfflineFallback })
     }
     setSharingPoemId(null)
   }
@@ -316,6 +329,11 @@ export default function LibraryView({
               onFocus={(e) => e.target.select()}
               className="w-full px-3.5 h-11 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700/80 text-sm text-zinc-800 dark:text-zinc-100 outline-none"
             />
+            {sharePoemModal.isOfflineFallback && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 -mt-2">
+                Сервер недоступен — создана автономная ссылка (текст передаётся в адресе).
+              </p>
+            )}
 
             <div className="flex gap-2">
               <button

@@ -28,17 +28,26 @@ export async function sharePoemToSupabase(text, title = '', accessToken = null) 
 
   const cleanTitle = String(title || '').trim().slice(0, 150)
   const cleanText = normalizePoemText(text).slice(0, 30000)
-  const headers = {
+  const makeHeaders = (token) => ({
     'apikey': SUPABASE_ANON_KEY,
-    'Authorization': `Bearer ${accessToken || SUPABASE_ANON_KEY}`,
+    'Authorization': `Bearer ${token || SUPABASE_ANON_KEY}`,
     'Content-Type': 'application/json',
-  }
+  })
 
-  const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/create_shared_poem`, {
+  let rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/create_shared_poem`, {
     method: 'POST',
-    headers,
+    headers: makeHeaders(accessToken),
     body: JSON.stringify({ p_title: cleanTitle, p_text: cleanText }),
   })
+
+  // If the user's JWT temporarily expired, retry anonymously rather than leaking poem text into an offline URL
+  if (rpcRes.status === 401 && accessToken) {
+    rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/create_shared_poem`, {
+      method: 'POST',
+      headers: makeHeaders(null),
+      body: JSON.stringify({ p_title: cleanTitle, p_text: cleanText }),
+    })
+  }
 
   if (rpcRes.ok) {
     const id = await rpcRes.json()
@@ -55,7 +64,7 @@ export async function sharePoemToSupabase(text, title = '', accessToken = null) 
   const id = generateShortId(10)
   const res = await fetch(`${SUPABASE_URL}/rest/v1/shared_poems`, {
     method: 'POST',
-    headers: { ...headers, 'Prefer': 'return=minimal' },
+    headers: { ...makeHeaders(null), 'Prefer': 'return=minimal' },
     body: JSON.stringify({ id, title: cleanTitle, text: cleanText }),
   })
 
@@ -209,18 +218,20 @@ export async function fetchCatalogPoems({
       params.set('tags', `cs.{${formatPgArrayElement(selectedTag)}}`)
     }
 
-    // Search query across title, author, and text (capped to prevent PostgREST syntax breaks / heavy scans)
+    // Search query across title, author, and text (short 1-2 char tokens skip full-text body scans
+    // because pg_trgm GIN indexes require >= 3 chars to accelerate ILIKE).
     const words = sanitizeCatalogSearchWords(searchQuery)
     if (words.length > 0) {
-      const andConditions = words.map(w => {
+      const buildWordOr = (w) => {
         const q = `*${w}*`
-        return `or(title.ilike.${q},author.ilike.${q},text.ilike.${q})`
-      })
-      if (andConditions.length === 1) {
-        // Fallback to simple OR if only one word
-        params.set('or', `(title.ilike.*${words[0]}*,author.ilike.*${words[0]}*,text.ilike.*${words[0]}*)`)
+        return w.length >= 3
+          ? `title.ilike.${q},author.ilike.${q},text.ilike.${q}`
+          : `title.ilike.${q},author.ilike.${q}`
+      }
+      if (words.length === 1) {
+        params.set('or', `(${buildWordOr(words[0])})`)
       } else {
-        // PostgREST syntax for nested AND/OR: and=(or(..),or(..))
+        const andConditions = words.map((w) => `or(${buildWordOr(w)})`)
         params.set('and', `(${andConditions.join(',')})`)
       }
     }
@@ -434,4 +445,50 @@ export async function fetchCollectionPoems(collectionId) {
     .map((row) => row.poem)
     .filter(Boolean)
     .map((poem) => ({ ...poem, text: normalizePoemText(poem.text) }))
+}
+
+/** Lists active shared links owned by the signed-in user. */
+export async function fetchMySharedPoems(accessToken) {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !accessToken) {
+    return { items: [], supported: true }
+  }
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/list_my_shared_poems`, {
+    method: 'POST',
+    headers: {
+      'apikey': SUPABASE_ANON_KEY,
+      'Authorization': `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: '{}',
+  })
+  if (res.status === 404) {
+    return { items: [], supported: false }
+  }
+  if (!res.ok) {
+    const errText = await res.text()
+    if (errText.includes('PGRST202')) return { items: [], supported: false }
+    throw new Error('Не удалось загрузить ссылки')
+  }
+  const data = await res.json()
+  return { items: Array.isArray(data) ? data : [], supported: true }
+}
+
+/** Revokes a shared poem link owned by the signed-in user. */
+export async function deleteSharedPoem(id, accessToken) {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !accessToken || !id) {
+    throw new Error('Не удалось удалить ссылку')
+  }
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/delete_shared_poem`, {
+    method: 'POST',
+    headers: {
+      'apikey': SUPABASE_ANON_KEY,
+      'Authorization': `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ p_id: id }),
+  })
+  if (!res.ok) {
+    throw new Error('Не удалось удалить ссылку')
+  }
+  return Boolean(await res.json())
 }

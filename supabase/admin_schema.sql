@@ -38,8 +38,8 @@ AS $$
   SELECT EXISTS (SELECT 1 FROM public.app_admins WHERE user_id = auth.uid());
 $$;
 
-REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 
 -- ------------------------------------------------------------------------------
 -- 2. Catalog: admins may add, edit and delete poems
@@ -158,6 +158,13 @@ BEGIN
      OR (secs = 0 AND sess = 0) THEN
     RETURN;
   END IF;
+
+  -- Guard against anonymous UUID flooding for brand-new device rows on a given day
+  IF NOT EXISTS (SELECT 1 FROM public.app_usage_daily WHERE device_id = p_device AND day = today)
+     AND (SELECT count(*) FROM public.app_usage_daily WHERE day = today) >= 50000 THEN
+    RETURN;
+  END IF;
+
   INSERT INTO public.app_usage_daily AS u (device_id, day, seconds, practice_sessions, signed_in)
   VALUES (p_device, today, secs, sess, auth.uid() IS NOT NULL)
   ON CONFLICT (device_id, day) DO UPDATE
@@ -267,3 +274,12 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.cleanup_old_usage(integer) FROM PUBLIC, anon, authenticated;
+
+DO $$
+BEGIN
+  IF to_regprocedure('cron.schedule(text,text,text)') IS NOT NULL THEN
+    PERFORM cron.schedule('verso_cleanup_old_usage', '45 3 * * 0', 'SELECT public.cleanup_old_usage();');
+  END IF;
+EXCEPTION WHEN insufficient_privilege OR undefined_table THEN
+  NULL;
+END $$;

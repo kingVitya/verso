@@ -151,4 +151,34 @@ describe('cross-account isolation & sanitization', () => {
     expect(back.practiceCount).toBe(0)
     expect(back.lastPracticedAt).toBeNull()
   })
+
+  it('ignores reserved prototype keys in mergeRemote, collectPushRows, and applyPushed', () => {
+    const dirtyPoems = [poem('toString', 10), poem('constructor', 10), poem('safe-1', 10)]
+    const dirtyRows = [row('hasOwnProperty', 20), row('__proto__', 20), row('safe-2', 20)]
+    const merged = mergeRemote({
+      poems: dirtyPoems,
+      tombstones: { toString: 99, constructor: 99 },
+      synced: { valueOf: 10 },
+      rows: dirtyRows,
+    })
+    expect(merged.poems.map((p) => p.id)).toContain('safe-2')
+    expect(merged.poems.map((p) => p.id)).not.toContain('hasOwnProperty')
+    expect(Object.hasOwn(merged.tombstones, 'toString')).toBe(false)
+    expect(Object.hasOwn(merged.synced, 'valueOf')).toBe(false)
+
+    const pushed = collectPushRows({
+      poems: dirtyPoems,
+      tombstones: { toString: 30, 'safe-3': 30 },
+      synced: {},
+      userId: 'u1',
+    })
+    expect(pushed.map((r) => r.id)).toEqual(['safe-1', 'safe-3'])
+
+    const applied = applyPushed({
+      tombstones: { 'safe-3': 30 },
+      synced: {},
+      rows: [tombstoneToRow('toString', 30, 'u1'), tombstoneToRow('safe-3', 30, 'u1')],
+    })
+    expect(applied.tombstones).toEqual({})
+  })
 })

@@ -18,7 +18,7 @@ function tesseractLocalAssets() {
     configureServer(server) {
       server.middlewares.use('/tesseract', (req, res, next) => {
         const cleanUrl = (req.url || '').split('?')[0].replace(/^\/+/, '')
-        const relPath = TESSERACT_ASSETS[cleanUrl]
+        const relPath = Object.hasOwn(TESSERACT_ASSETS, cleanUrl) ? TESSERACT_ASSETS[cleanUrl] : null
         if (!relPath) return next()
         const fullPath = path.resolve(rootDir, relPath)
         if (!fs.existsSync(fullPath)) return next()

@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS public.user_poems (
 CREATE INDEX IF NOT EXISTS idx_user_poems_sync
   ON public.user_poems (user_id, server_updated_at);
 
+ALTER TABLE public.user_poems DROP CONSTRAINT IF EXISTS user_poems_id_not_reserved;
+ALTER TABLE public.user_poems ADD CONSTRAINT user_poems_id_not_reserved
+  CHECK (id NOT IN ('__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty')) NOT VALID;
+
 -- ------------------------------------------------------------------------------
 -- Row Level Security
 -- ------------------------------------------------------------------------------
@@ -92,22 +96,37 @@ CREATE TRIGGER user_poems_before_write
   BEFORE INSERT OR UPDATE ON public.user_poems
   FOR EACH ROW EXECUTE FUNCTION public.user_poems_before_write();
 
--- At most 1000 active (non-deleted) poems per user, guarded against concurrent inserts
+-- At most 1000 active (non-deleted) poems and 2000 total rows (including tombstones) per user,
+-- guarded against concurrent inserts
 CREATE OR REPLACE FUNCTION public.user_poems_enforce_limit()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_row_exists boolean;
 BEGIN
-  IF NEW.deleted THEN
-    RETURN NEW;
-  END IF;
-  IF TG_OP = 'UPDATE' AND NOT OLD.deleted THEN
+  IF TG_OP = 'UPDATE' AND (OLD.deleted = NEW.deleted OR NEW.deleted) THEN
     RETURN NEW;
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtext(NEW.user_id::text));
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.user_poems WHERE user_id = NEW.user_id AND id = NEW.id
+  ) INTO v_row_exists;
+
+  -- Cap total stored rows (including deleted tombstones) to prevent tombstone flooding
+  IF TG_OP = 'INSERT' AND NOT v_row_exists THEN
+    IF (SELECT count(*) FROM public.user_poems WHERE user_id = NEW.user_id) >= 2000 THEN
+      RAISE EXCEPTION 'Library storage limit reached (2000 rows)' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  IF NEW.deleted THEN
+    RETURN NEW;
+  END IF;
 
   IF EXISTS (SELECT 1 FROM public.user_poems WHERE user_id = NEW.user_id AND id = NEW.id AND NOT deleted) THEN
     RETURN NEW; -- upsert of an existing active row
@@ -143,6 +162,15 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.cleanup_old_tombstones(interval) FROM PUBLIC, anon, authenticated;
+
+DO $$
+BEGIN
+  IF to_regprocedure('cron.schedule(text,text,text)') IS NOT NULL THEN
+    PERFORM cron.schedule('verso_cleanup_old_tombstones', '30 3 * * *', 'SELECT public.cleanup_old_tombstones();');
+  END IF;
+EXCEPTION WHEN insufficient_privilege OR undefined_table THEN
+  NULL;
+END $$;
 
 -- ------------------------------------------------------------------------------
 -- "Delete my account": removes the auth user; their poems go with it (CASCADE)

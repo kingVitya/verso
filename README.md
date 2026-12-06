@@ -109,7 +109,7 @@ Verso
 Аккаунт необязателен: без входа всё работает как раньше (только `localStorage`). С аккаунтом библиотека синхронизируется через таблицу `user_poems` (RLS: каждый видит только свои стихи).
 
 1. **Supabase → SQL Editor:** выполнить `supabase/accounts_schema.sql`.
-2. **Authentication → URL Configuration:** Site URL `https://verso-school.vercel.app`; Redirect URLs `https://verso-school.vercel.app/**` и `http://localhost:5173/**`.
+2. **Authentication → URL Configuration:** Site URL `https://verso-school.vercel.app`; Redirect URLs `https://verso-school.vercel.app/**` (для локальной разработки используйте отдельный dev-проект Supabase или добавляйте точный `http://localhost:5173/` только временно).
 3. **Google:** в Google Cloud Console создать OAuth Client (Web), redirect URI `https://<project-ref>.supabase.co/auth/v1/callback`; Client ID/Secret вставить в Supabase → Authentication → Providers → Google.
 4. **Почта (по желанию):** нужен свой SMTP (Authentication → Emails → SMTP Settings); в шаблоны «Magic Link» и «Confirm signup» добавить `{{ .Token }}`, чтобы приходил код. Пока SMTP не настроен, можно скрыть вход по почте: переменная `VITE_AUTH_EMAIL=off` в Vercel.
 

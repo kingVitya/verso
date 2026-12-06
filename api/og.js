@@ -121,7 +121,7 @@ export default async function handler(request) {
       ],
       headers: {
         'cache-control': found
-          ? 'public, max-age=3600, s-maxage=86400'
+          ? 'public, max-age=300, s-maxage=300'
           : 'public, max-age=86400, s-maxage=604800, immutable',
       },
     })

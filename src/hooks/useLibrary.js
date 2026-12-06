@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import { v4 as uuidv4 } from 'uuid'
 import { addTombstone, removeTombstone, writeTombstones, clearSelectedParts, writeLibraryOwner } from '../lib/syncStorage'
-import { POEM_ID_RE, MAX_PRACTICE_COUNT } from '../lib/cloudSync'
+import { isValidPoemId, MAX_PRACTICE_COUNT } from '../lib/cloudSync'
+import { clearCatalogCache } from '../lib/catalogCache'
+import { resetDeviceId } from '../lib/usageTracker'
 
 export const MAX_TITLE_LENGTH = 150
 export const MAX_TEXT_LENGTH = 30000
@@ -9,6 +11,7 @@ export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
 export const MAX_LIBRARY_POEMS = 1000
 export { MAX_PRACTICE_COUNT }
 export const LAST_EXPORT_KEY = 'verso_last_export'
+export const BACKUP_DISMISSED_KEY = 'verso_backup_dismissed_at'
 
 const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000
 
@@ -61,8 +64,8 @@ export function parseLibraryBackup(jsonString, existingPoems = []) {
     if (!item || typeof item.text !== 'string' || !item.text.trim()) {
       continue
     }
-    // Cloud sync accepts only simple IDs; anything else gets a fresh one
-    const itemId = typeof item.id === 'string' && POEM_ID_RE.test(item.id) ? item.id : uuidv4()
+    // Cloud sync accepts only safe IDs; anything else gets a fresh one
+    const itemId = isValidPoemId(item.id) ? item.id : uuidv4()
     if (existingIds.has(itemId)) {
       skippedCount++
       continue
@@ -120,6 +123,9 @@ export function useLibrary() {
   }, [poems])
 
   const addPoem = (text, title) => {
+    if (poemsRef.current.length >= MAX_LIBRARY_POEMS) {
+      return null
+    }
     const trimmedText = text.trim().slice(0, MAX_TEXT_LENGTH)
     const firstLine = trimmedText.split('\n')[0]
     const defaultTitle = firstLine.substring(0, 30) + (firstLine.length > 30 ? '...' : '')
@@ -137,7 +143,8 @@ export function useLibrary() {
       practiceCount: 0,
     }
 
-    setPoems(prev => [newPoem, ...prev])
+    poemsRef.current = [newPoem, ...poemsRef.current]
+    setPoems(prev => (prev.length >= MAX_LIBRARY_POEMS ? prev : [newPoem, ...prev]))
     return newId
   }
 
@@ -238,12 +245,21 @@ export function useLibrary() {
     setPoems(next)
   }
 
-  // Sign-out on a shared device: wipe the local library
+  // Sign-out on a shared device: wipe the local library immediately and synchronously
   const clearLibrary = () => {
     poemsRef.current = []
+    try {
+      localStorage.removeItem('lexis_poems')
+      localStorage.removeItem(LAST_EXPORT_KEY)
+      localStorage.removeItem(BACKUP_DISMISSED_KEY)
+    } catch {
+      // ignore
+    }
     writeTombstones({})
     clearSelectedParts()
     writeLibraryOwner(null)
+    resetDeviceId()
+    clearCatalogCache()
     setPoems([])
   }
 

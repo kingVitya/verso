@@ -11,7 +11,31 @@ import { poemTextSignature } from './poemSignature'
  */
 
 export const POEM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+export const RESERVED_POEM_IDS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+])
 export const MAX_PRACTICE_COUNT = 1_000_000
+
+export function isValidPoemId(id) {
+  return typeof id === 'string' && POEM_ID_RE.test(id) && !RESERVED_POEM_IDS.has(id)
+}
+
+function copyValidEntries(source) {
+  const out = {}
+  if (!source || typeof source !== 'object') return out
+  for (const [k, v] of Object.entries(source)) {
+    if (isValidPoemId(k)) out[k] = v
+  }
+  return out
+}
 
 const MAX_TITLE = 150
 const MAX_TEXT = 30000
@@ -88,8 +112,8 @@ export function rowToPoem(row) {
  * Returns new { poems, tombstones, synced, changed } without mutating inputs.
  */
 export function mergeRemote({ poems, tombstones = {}, synced = {}, rows = [], full = false }) {
-  const tombs = { ...tombstones }
-  const syncedNext = { ...synced }
+  const tombs = copyValidEntries(tombstones)
+  const syncedNext = copyValidEntries(synced)
   const byId = new Map(poems.map((p) => [p.id, p]))
   const replaced = new Map()
   const removed = new Set()
@@ -99,7 +123,7 @@ export function mergeRemote({ poems, tombstones = {}, synced = {}, rows = [], fu
 
   for (const row of rows) {
     const id = String(row.id)
-    if (!POEM_ID_RE.test(id)) continue
+    if (!isValidPoemId(id)) continue
     const remoteAt = Number(row.modified_at) || 0
     const local = replaced.get(id) || (removed.has(id) ? undefined : byId.get(id))
 
@@ -110,12 +134,12 @@ export function mergeRemote({ poems, tombstones = {}, synced = {}, rows = [], fu
         replaced.delete(id)
         changed = true
       }
-      if (tombs[id] !== undefined && tombs[id] <= remoteAt) delete tombs[id]
+      if (Object.hasOwn(tombs, id) && tombs[id] <= remoteAt) delete tombs[id]
       delete syncedNext[id]
       continue
     }
 
-    if (tombs[id] !== undefined) {
+    if (Object.hasOwn(tombs, id)) {
       if (tombs[id] >= remoteAt) continue // deleted here later: our tombstone wins
       delete tombs[id]
     }
@@ -179,22 +203,24 @@ export function mergeRemote({ poems, tombstones = {}, synced = {}, rows = [], fu
 export function collectPushRows({ poems, tombstones = {}, synced = {}, userId }) {
   const rows = []
   for (const poem of poems) {
-    if (!poem?.id || !POEM_ID_RE.test(poem.id) || !String(poem.text || '').trim()) continue
-    if (synced[poem.id] !== modifiedAtOf(poem)) rows.push(poemToRow(poem, userId))
+    if (!poem || !isValidPoemId(poem.id) || !String(poem.text || '').trim()) continue
+    const syncedAt = Object.hasOwn(synced, poem.id) ? synced[poem.id] : undefined
+    if (syncedAt !== modifiedAtOf(poem)) rows.push(poemToRow(poem, userId))
   }
   for (const [id, deletedAt] of Object.entries(tombstones)) {
-    if (POEM_ID_RE.test(id)) rows.push(tombstoneToRow(id, deletedAt, userId))
+    if (isValidPoemId(id)) rows.push(tombstoneToRow(id, deletedAt, userId))
   }
   return rows
 }
 
 /** Marks pushed rows as confirmed by the server. */
 export function applyPushed({ tombstones = {}, synced = {}, rows }) {
-  const tombs = { ...tombstones }
-  const syncedNext = { ...synced }
+  const tombs = copyValidEntries(tombstones)
+  const syncedNext = copyValidEntries(synced)
   for (const row of rows) {
+    if (!isValidPoemId(row?.id)) continue
     if (row.deleted) {
-      if (tombs[row.id] === row.modified_at) delete tombs[row.id]
+      if (Object.hasOwn(tombs, row.id) && tombs[row.id] === row.modified_at) delete tombs[row.id]
       delete syncedNext[row.id]
     } else {
       syncedNext[row.id] = row.modified_at

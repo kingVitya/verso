@@ -5,7 +5,7 @@
 // /?p=<id> (or an offline /?share=... link) we answer with a tiny HTML page
 // that carries Open Graph tags. People are never affected: for them the
 // middleware does nothing and the app loads as usual.
-import LZString from 'lz-string'
+import { decompressUriBounded } from './src/lib/lzDecompressBounded.js'
 import { fetchSharedPoem, poemLines, previewTitle, truncate, escapeHtml, SHARE_ID_RE } from './api/_shared.js'
 
 export const config = { matcher: '/' }
@@ -24,7 +24,7 @@ const MAX_DECOMPRESSED_SHARE_LEN = 35000
 function decodeCompressedShare(data) {
   if (!data || data.length > MAX_COMPRESSED_SHARE_LEN) return null
   try {
-    const raw = LZString.decompressFromEncodedURIComponent(data)
+    const raw = decompressUriBounded(data, MAX_DECOMPRESSED_SHARE_LEN)
     if (!raw || raw.length > MAX_DECOMPRESSED_SHARE_LEN) return null
     try {
       const parsed = JSON.parse(raw)
@@ -90,12 +90,10 @@ export default async function middleware(request) {
   if (!id && !compressed) return // the home page has static tags in index.html
 
   let poem = null
-  let isDbShare = false
   let image = `${url.origin}/api/og`
   if (id && SHARE_ID_RE.test(id)) {
     poem = await fetchSharedPoem(id)
     if (poem) {
-      isDbShare = true
       image = `${url.origin}/api/og?p=${encodeURIComponent(id)}`
     }
   } else if (compressed && compressed.length <= MAX_COMPRESSED_SHARE_LEN) {
@@ -121,9 +119,12 @@ export default async function middleware(request) {
     headers: {
       'content-type': 'text/html; charset=utf-8',
       'vary': 'User-Agent',
-      // Only DB-backed shares are cached in shared CDN; compressed shares stay private
-      'cache-control': isDbShare ? 'public, max-age=3600, s-maxage=3600' : 'private, no-store',
+      'cache-control': 'private, no-store',
       'x-robots-tag': 'noindex',
+      'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'referrer-policy': 'no-referrer',
     },
   })
 }

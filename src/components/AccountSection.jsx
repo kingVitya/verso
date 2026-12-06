@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
-import { Cloud, CloudOff, RefreshCw, Mail, ArrowLeft, Loader2, AlertCircle, LogOut } from 'lucide-react'
+import { Cloud, CloudOff, RefreshCw, Mail, ArrowLeft, Loader2, AlertCircle, LogOut, Link2, Trash2, ChevronDown } from 'lucide-react'
 import clsx from 'clsx'
+import { fetchMySharedPoems, deleteSharedPoem } from '../lib/supabase'
 
 const RESEND_COOLDOWN = 60
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -207,6 +208,43 @@ export default function AccountSection({ account, poemsCount = 0 }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState(null)
   const [now, setNow] = useState(() => Date.now())
+  const [linksOpen, setLinksOpen] = useState(false)
+  const [linksLoading, setLinksLoading] = useState(false)
+  const [linksSupported, setLinksSupported] = useState(true)
+  const [sharedLinks, setSharedLinks] = useState([])
+  const [linksError, setLinksError] = useState(null)
+  const [deletingLinkId, setDeletingLinkId] = useState(null)
+
+  const toggleLinks = async () => {
+    const next = !linksOpen
+    setLinksOpen(next)
+    if (!next || !account.accessToken) return
+    setLinksLoading(true)
+    setLinksError(null)
+    try {
+      const { items, supported } = await fetchMySharedPoems(account.accessToken)
+      setLinksSupported(supported)
+      setSharedLinks(items)
+    } catch (err) {
+      setLinksError(err.message)
+    } finally {
+      setLinksLoading(false)
+    }
+  }
+
+  const handleRevokeLink = async (id) => {
+    if (!account.accessToken || deletingLinkId) return
+    setDeletingLinkId(id)
+    setLinksError(null)
+    try {
+      await deleteSharedPoem(id, account.accessToken)
+      setSharedLinks((prev) => prev.filter((item) => item.id !== id))
+    } catch (err) {
+      setLinksError(err.message)
+    } finally {
+      setDeletingLinkId(null)
+    }
+  }
 
   // Refresh "N мин назад"
   useEffect(() => {
@@ -331,14 +369,74 @@ export default function AccountSection({ account, poemsCount = 0 }) {
       )}
 
       {!confirm && (
-        <div className="flex items-center justify-between gap-3">
-          <button type="button" onClick={() => setConfirm('signout')} className={clsx(secondaryBtn, "h-10")}>
-            <LogOut className="w-4 h-4" />
-            Выйти
-          </button>
-          <button type="button" onClick={() => setConfirm('delete')} className={clsx(linkBtn, "text-zinc-500 dark:text-zinc-500")}>
-            Удалить аккаунт
-          </button>
+        <div className="flex flex-col gap-3">
+          <div className="border-t border-zinc-100 dark:border-zinc-800 pt-2">
+            <button
+              type="button"
+              onClick={toggleLinks}
+              aria-expanded={linksOpen}
+              className="w-full flex items-center justify-between py-1.5 text-sm font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Link2 className="w-4 h-4" />
+                <span>Мои ссылки на стихи</span>
+              </span>
+              <ChevronDown className={clsx("w-4 h-4 transition-transform", linksOpen && "rotate-180")} />
+            </button>
+
+            {linksOpen && (
+              <div className="mt-2 flex flex-col gap-2">
+                {linksLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-zinc-500 py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Загружаем…
+                  </div>
+                ) : !linksSupported ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Управление ссылками будет доступно после обновления SQL-схемы.
+                  </p>
+                ) : sharedLinks.length === 0 ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Активных ссылок, созданных из этого аккаунта, нет.
+                  </p>
+                ) : (
+                  <ul className="flex flex-col divide-y divide-zinc-100 dark:divide-zinc-800 rounded-xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden">
+                    {sharedLinks.map((link) => (
+                      <li key={link.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm bg-zinc-50/50 dark:bg-zinc-800/30">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                            {link.title || `Ссылка ?p=${link.id}`}
+                          </p>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                            ?p={link.id}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeLink(link.id)}
+                          disabled={deletingLinkId === link.id}
+                          aria-label={`Удалить ссылку ${link.id}`}
+                          className="shrink-0 w-9 h-9 flex items-center justify-center rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingLinkId === link.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <ErrorNote text={linksError} />
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <button type="button" onClick={() => setConfirm('signout')} className={clsx(secondaryBtn, "h-10")}>
+              <LogOut className="w-4 h-4" />
+              Выйти
+            </button>
+            <button type="button" onClick={() => setConfirm('delete')} className={clsx(linkBtn, "text-zinc-500 dark:text-zinc-500")}>
+              Удалить аккаунт
+            </button>
+          </div>
         </div>
       )}
     </section>

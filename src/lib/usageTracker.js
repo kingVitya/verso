@@ -21,9 +21,16 @@ let pendingSeconds = 0
 let pendingSessions = 0
 let lastActivity = Date.now()
 let lastTick = Date.now()
-let accessToken = null
 let started = false
 let flushing = false
+
+export function resetDeviceId() {
+  try {
+    localStorage.removeItem(DEVICE_KEY)
+  } catch {
+    // ignore
+  }
+}
 
 function deviceId() {
   try {
@@ -64,12 +71,11 @@ async function flush() {
       keepalive: true, // lets the request finish when the tab is closing
       headers: {
         apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${accessToken || SUPABASE_ANON_KEY}`,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ p_device: device, p_seconds: seconds, p_sessions: sessions }),
     })
-    if (res.status === 401) accessToken = null // expired token: report as a guest next time
     if (!res.ok && res.status !== 404) throw new Error(String(res.status))
   } catch {
     // Offline: keep the numbers for the next try (bounded, so it can't grow forever)
@@ -112,9 +118,4 @@ export function startUsageTracking() {
 
 export function trackPracticeSession() {
   pendingSessions += 1
-}
-
-/** Signed-in reports are marked as such (counts accounts vs guests). */
-export function setUsageAccessToken(token) {
-  accessToken = token || null
 }

@@ -7,15 +7,14 @@ import LibraryView from './components/LibraryView'
 import ProfileView from './components/ProfileView'
 import CatalogView from './components/CatalogView'
 import AdminView from './components/AdminView'
-import { startUsageTracking, trackPracticeSession, setUsageAccessToken } from './lib/usageTracker'
-import { useLibrary, LAST_EXPORT_KEY } from './hooks/useLibrary'
+import { startUsageTracking, trackPracticeSession } from './lib/usageTracker'
+import { useLibrary, LAST_EXPORT_KEY, BACKUP_DISMISSED_KEY } from './hooks/useLibrary'
 import { useTheme } from './hooks/useTheme'
 import { useSettings } from './hooks/useSettings'
 import { useAccount } from './hooks/useAccount'
 import { parseAndFetchPoem } from './lib/shareParser'
 import { findPoemByText } from './lib/poemSignature'
 
-const BACKUP_DISMISSED_KEY = 'verso_backup_dismissed_at'
 const BACKUP_REMINDER_INTERVAL = 14 * 24 * 60 * 60 * 1000
 const BACKUP_REMINDER_MIN_POEMS = 3
 
@@ -47,9 +46,6 @@ function App() {
   useEffect(() => {
     startUsageTracking()
   }, [])
-  useEffect(() => {
-    setUsageAccessToken(account.accessToken)
-  }, [account.accessToken])
   const { theme, setTheme } = useTheme()
   const {
     sliderStep,
@@ -122,29 +118,34 @@ function App() {
     }).catch(() => {})
   }, [hasPoems])
 
-  // Open a shared poem from ?p=... / ?share=... once on startup.
-  // The ref guards against StrictMode running the effect twice in dev.
+  // Open a shared poem from ?p=... / ?share=... / #share=... once on startup.
+  // Opened without saving automatically so untrusted links don't pollute localStorage or cloud sync.
   const handledShareRef = useRef(false)
   useEffect(() => {
     if (handledShareRef.current) return
     handledShareRef.current = true
 
-    const params = new URLSearchParams(window.location.search)
+    const url = new URL(window.location.href)
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''))
     const hasShareParam =
-      params.get('p') ||
-      params.get('share')
+      url.searchParams.get('p') ||
+      url.searchParams.get('share') ||
+      hashParams.get('share')
 
     if (hasShareParam) {
-      parseAndFetchPoem(window.location.search)
+      parseAndFetchPoem(window.location.href)
         .then((result) => {
           if (result.text) {
-            // Don't create a duplicate if this poem is already in the library
-            const existing = findPoemByText(poems, result.text)
+            const existing = findPoemByText(poemsRef.current, result.text)
             if (existing) {
               setActivePoem(existing)
             } else {
-              const newId = addPoem(result.text, result.title || '')
-              setActivePoem({ id: newId, text: result.text, title: result.title || '' })
+              setActivePoem({
+                id: null,
+                text: result.text,
+                title: result.title || '',
+                isTransient: true,
+              })
             }
             setReturnTo('library')
             setRoute('practice')
@@ -156,10 +157,26 @@ function App() {
           showToast(err.message || 'Не удалось открыть ссылку', { type: 'error' })
         })
         .finally(() => {
-          window.history.replaceState({}, document.title, window.location.pathname)
+          const cleanUrl = new URL(window.location.href)
+          let dirty = false
+          if (cleanUrl.searchParams.has('p')) {
+            cleanUrl.searchParams.delete('p')
+            dirty = true
+          }
+          if (cleanUrl.searchParams.has('share')) {
+            cleanUrl.searchParams.delete('share')
+            dirty = true
+          }
+          if (/(^|[&#])share=/.test(cleanUrl.hash)) {
+            cleanUrl.hash = ''
+            dirty = true
+          }
+          if (dirty) {
+            window.history.replaceState(window.history.state, '', cleanUrl.toString())
+          }
         })
     }
-    // Runs once on mount: poems/addPoem are read from the first render on purpose.
+    // Runs once on mount: poemsRef is read intentionally for duplicate check.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -204,6 +221,10 @@ function App() {
       startPractice({ ...activePoem, text, title })
     } else {
       const newId = addPoem(text, title)
+      if (!newId) {
+        showToast('Достигнут предел библиотеки (1000 стихов)', { type: 'error' })
+        return
+      }
       startPractice({ id: newId, text, title })
     }
   }
@@ -289,11 +310,20 @@ function App() {
                 startPractice(existing, 'catalog')
               } else {
                 const newId = addPoem(text, title)
-                startPractice({ id: newId, text, title }, 'catalog')
+                if (!newId) {
+                  startPractice({ id: null, text, title, isTransient: true }, 'catalog')
+                  showToast('Библиотека заполнена (1000 стихов) — открыто без сохранения', { type: 'error' })
+                } else {
+                  startPractice({ id: newId, text, title }, 'catalog')
+                }
               }
             }}
             onAddToLibrary={({ title, text }) => {
-              addPoem(text, title)
+              const newId = addPoem(text, title)
+              if (!newId) {
+                showToast('Достигнут предел библиотеки (1000 стихов)', { type: 'error' })
+                return
+              }
               showToast(`«${title || 'Без названия'}» добавлен в «Мои стихи»`)
             }}
           />
@@ -338,7 +368,7 @@ function App() {
 
             {route === 'practice' && activePoem && (
               <PracticeView
-                key={activePoem.id}
+                key={activePoem.id || 'shared-preview'}
                 poemId={activePoem.id}
                 title={activePoem.title}
                 text={activePoem.text}
@@ -349,8 +379,17 @@ function App() {
                 fontSize={fontSize}
                 setFontSize={setFontSize}
                 wrapLines={wrapLines}
+                onSaveToLibrary={activePoem.isTransient ? () => {
+                  const newId = addPoem(activePoem.text, activePoem.title)
+                  if (!newId) {
+                    showToast('Достигнут предел библиотеки (1000 стихов)', { type: 'error' })
+                    return
+                  }
+                  setActivePoem({ id: newId, text: activePoem.text, title: activePoem.title })
+                  showToast('Стих сохранён в «Мои стихи»')
+                } : null}
                 onCompleteSession={() => {
-                  recordPracticeSession(activePoem.id)
+                  if (activePoem.id) recordPracticeSession(activePoem.id)
                   trackPracticeSession()
                   showToast('Повтор засчитан')
                 }}

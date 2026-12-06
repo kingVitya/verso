@@ -318,4 +318,30 @@ describe('catalog search & share hardening', () => {
     expect(fallbackId).toMatch(/^[a-zA-Z0-9]{10}$/)
     expect(globalThis.fetch.mock.calls[1][0]).toContain('/rest/v1/shared_poems')
   })
+
+  it('retries create_shared_poem anonymously when user accessToken returns 401', async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, text: async () => 'JWT expired' })
+      .mockResolvedValueOnce({ ok: true, json: async () => 'AnonId1234' })
+
+    const id = await sharePoemToSupabase('Текст стиха', 'Заголовок', 'expired-jwt')
+    expect(id).toBe('AnonId1234')
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2)
+    expect(globalThis.fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer expired-jwt')
+    expect(globalThis.fetch.mock.calls[1][1].headers.Authorization).not.toBe('Bearer expired-jwt')
+  })
+
+  it('skips text.ilike for short 1-2 char search words to avoid full table scans', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: () => '0-0/0' },
+      json: async () => [],
+    })
+
+    await fetchCatalogPoems({ searchQuery: 'я клён' })
+    const calledUrl = decodeURIComponent(globalThis.fetch.mock.calls[0][0])
+    expect(calledUrl).toContain('or(title.ilike.*я*,author.ilike.*я*)')
+    expect(calledUrl).not.toContain('text.ilike.*я*')
+    expect(calledUrl).toContain('or(title.ilike.*клён*,author.ilike.*клён*,text.ilike.*клён*)')
+  })
 })

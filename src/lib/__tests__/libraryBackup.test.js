@@ -67,4 +67,19 @@ describe('Library Backup & Validation Rules', () => {
     const invalidObj = JSON.stringify({ error: 'not an array' })
     expect(() => parseLibraryBackup(invalidObj)).toThrow('Некорректный формат')
   })
+
+  it('replaces reserved prototype keys in backup IDs with fresh UUIDs', () => {
+    const payload = JSON.stringify([
+      { id: '__proto__', text: 'Стих 1' },
+      { id: 'constructor', text: 'Стих 2' },
+      { id: 'toString', text: 'Стих 3' },
+      { id: 'hasOwnProperty', text: 'Стих 4' },
+    ])
+    const { toAdd } = parseLibraryBackup(payload)
+    expect(toAdd).toHaveLength(4)
+    for (const item of toAdd) {
+      expect(['__proto__', 'constructor', 'toString', 'hasOwnProperty']).not.toContain(item.id)
+      expect(item.id).toMatch(/^[0-9a-f-]{36}$/i)
+    }
+  })
 })

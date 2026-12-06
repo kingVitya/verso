@@ -3,6 +3,7 @@ import { ArrowLeft, Eraser, Type, Check, Minus, Plus } from 'lucide-react'
 import clsx from 'clsx'
 import MemorizeText from './MemorizeText'
 import { normalizePoemText } from '../lib/supabase'
+import { isValidPoemId } from '../lib/cloudSync'
 import { pluralRu } from '../lib/format'
 import { SELECTED_PARTS_KEY } from '../lib/syncStorage'
 
@@ -22,13 +23,14 @@ function readSelectedPartsMap() {
 }
 
 function loadSelectedParts(poemId) {
-  if (!poemId) return []
-  const saved = readSelectedPartsMap()[poemId]
+  if (!isValidPoemId(poemId)) return []
+  const map = readSelectedPartsMap()
+  const saved = Object.hasOwn(map, poemId) ? map[poemId] : undefined
   return Array.isArray(saved) ? saved.filter((i) => Number.isInteger(i) && i >= 0) : []
 }
 
 function saveSelectedParts(poemId, indices) {
-  if (!poemId) return
+  if (!isValidPoemId(poemId)) return
   try {
     const map = readSelectedPartsMap()
     // Only the first part selected is the default — no need to store it
@@ -54,7 +56,8 @@ export default function PracticeView({
   fontSize = 18,
   setFontSize = () => {},
   wrapLines = true,
-  onCompleteSession = () => {}
+  onCompleteSession = () => {},
+  onSaveToLibrary = null,
 }) {
   const [sliderValue, setSliderValue] = useState(0)
   const [mode, setMode] = useState('eraser') // 'eraser' | 'first-letters'
@@ -192,6 +195,21 @@ export default function PracticeView({
           <h2 className="font-serif text-2xl font-semibold text-zinc-900 dark:text-zinc-100 leading-tight px-1">
             {title}
           </h2>
+        )}
+
+        {onSaveToLibrary && (
+          <div className="rounded-2xl border border-ink/20 bg-ink-soft dark:bg-ink-deep dark:border-ink-bright/20 p-3.5 flex items-center justify-between gap-3">
+            <p className="text-sm text-zinc-800 dark:text-zinc-200">
+              Стих открыт по ссылке и ещё не сохранён в библиотеку.
+            </p>
+            <button
+              type="button"
+              onClick={onSaveToLibrary}
+              className="shrink-0 h-9 px-3.5 rounded-xl text-sm font-semibold text-white bg-ink hover:bg-ink-hover transition-colors active:scale-95 cursor-pointer"
+            >
+              Сохранить
+            </button>
+          </div>
         )}
 
         {/* Mode: neutral segmented control (accent is reserved for actions) */}

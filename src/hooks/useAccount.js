@@ -157,6 +157,20 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
         const full = switchingAccount || !state || state.userId !== userId
         if (full) state = { userId, cursor: null, synced: {}, lastSyncedAt: null }
 
+        // Clear the previous account's local library BEFORE the network pull so it is
+        // never visible or exportable during a slow/failed sync into a different account.
+        if (switchingAccount) {
+          replacePoems([])
+          try {
+            localStorage.removeItem('lexis_poems')
+          } catch {
+            // ignore
+          }
+          writeTombstones({})
+          clearSelectedParts()
+          writeLibraryOwner(userId)
+        }
+
         // 1. Pull what changed in the cloud
         const pulled = await pullRows(client, userId, full ? null : state.cursor)
 
@@ -171,7 +185,6 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
           full,
         })
         if (switchingAccount || merged.poems !== poemsRef.current) replacePoems(merged.poems)
-        if (switchingAccount) clearSelectedParts()
         writeTombstones(merged.tombstones)
         writeLibraryOwner(userId)
         state = { ...state, synced: merged.synced, cursor: pulled.cursor || state.cursor }
