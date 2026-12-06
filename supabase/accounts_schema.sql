@@ -1,0 +1,140 @@
+-- ==============================================================================
+-- VERSO: User accounts — cloud copy of the personal library
+-- ==============================================================================
+-- Run once in Supabase → SQL Editor. Safe to re-run.
+--
+-- Security model:
+-- 1. Only signed-in users (role `authenticated`) can touch this table; `anon` has no access.
+-- 2. RLS: every row belongs to exactly one user (user_id = auth.uid()); nobody can
+--    read, change or delete another user's poems, even knowing their IDs.
+-- 3. Size limits (title/text length, poems per user) stop the table from being
+--    used as free storage.
+-- 4. Last-writer-wins is enforced on the server too: an older edit from a stale
+--    device can never overwrite a newer one.
+-- 5. Deleting the auth user deletes all their poems (ON DELETE CASCADE).
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS public.user_poems (
+  user_id uuid NOT NULL DEFAULT auth.uid() REFERENCES auth.users (id) ON DELETE CASCADE,
+  id text NOT NULL,
+  title text NOT NULL DEFAULT '',
+  text text NOT NULL DEFAULT '',
+  created_at bigint NOT NULL DEFAULT 0,          -- ms since epoch, set by the client
+  last_practiced_at bigint,                      -- ms since epoch
+  practice_count integer NOT NULL DEFAULT 0,
+  modified_at bigint NOT NULL,                   -- ms since epoch, client edit time (LWW)
+  deleted boolean NOT NULL DEFAULT false,        -- tombstone, so deletions sync too
+  server_updated_at timestamptz NOT NULL DEFAULT clock_timestamp(), -- sync cursor, set by trigger
+
+  PRIMARY KEY (user_id, id),
+  CONSTRAINT user_poems_id_format CHECK (id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  CONSTRAINT user_poems_title_len CHECK (length(title) <= 150),
+  CONSTRAINT user_poems_text_len CHECK (length(text) <= 30000 AND (deleted OR length(text) > 0)),
+  CONSTRAINT user_poems_tombstone_empty CHECK (NOT deleted OR (text = '' AND title = '')),
+  CONSTRAINT user_poems_practice_count CHECK (practice_count BETWEEN 0 AND 1000000)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_poems_sync
+  ON public.user_poems (user_id, server_updated_at);
+
+-- ------------------------------------------------------------------------------
+-- Row Level Security
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.user_poems ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.user_poems FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.user_poems TO authenticated;
+
+DROP POLICY IF EXISTS "user_poems: read own" ON public.user_poems;
+CREATE POLICY "user_poems: read own" ON public.user_poems
+  FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS "user_poems: insert own" ON public.user_poems;
+CREATE POLICY "user_poems: insert own" ON public.user_poems
+  FOR INSERT TO authenticated
+  WITH CHECK ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS "user_poems: update own" ON public.user_poems;
+CREATE POLICY "user_poems: update own" ON public.user_poems
+  FOR UPDATE TO authenticated
+  USING ((SELECT auth.uid()) = user_id)
+  WITH CHECK ((SELECT auth.uid()) = user_id);
+
+DROP POLICY IF EXISTS "user_poems: delete own" ON public.user_poems;
+CREATE POLICY "user_poems: delete own" ON public.user_poems
+  FOR DELETE TO authenticated
+  USING ((SELECT auth.uid()) = user_id);
+
+-- ------------------------------------------------------------------------------
+-- Triggers: sync cursor, last-writer-wins, per-user limit
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.user_poems_before_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    -- A stale device must not overwrite a newer edit: keep the row as it is
+    IF NEW.modified_at < OLD.modified_at THEN
+      RETURN OLD;
+    END IF;
+    NEW.user_id := OLD.user_id;
+  END IF;
+  NEW.server_updated_at := clock_timestamp();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS user_poems_before_write ON public.user_poems;
+CREATE TRIGGER user_poems_before_write
+  BEFORE INSERT OR UPDATE ON public.user_poems
+  FOR EACH ROW EXECUTE FUNCTION public.user_poems_before_write();
+
+-- At most 1000 rows (poems + deletion markers) per user
+CREATE OR REPLACE FUNCTION public.user_poems_enforce_limit()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.user_poems WHERE user_id = NEW.user_id AND id = NEW.id) THEN
+    RETURN NEW; -- upsert of an existing row, not a new one
+  END IF;
+  IF (SELECT count(*) FROM public.user_poems WHERE user_id = NEW.user_id) >= 1000 THEN
+    RAISE EXCEPTION 'Library limit reached (1000 poems)' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.user_poems_enforce_limit() FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS user_poems_enforce_limit ON public.user_poems;
+CREATE TRIGGER user_poems_enforce_limit
+  BEFORE INSERT ON public.user_poems
+  FOR EACH ROW EXECUTE FUNCTION public.user_poems_enforce_limit();
+
+-- ------------------------------------------------------------------------------
+-- "Delete my account": removes the auth user; their poems go with it (CASCADE)
+-- ------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.delete_my_account()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  uid uuid := auth.uid();
+BEGIN
+  IF uid IS NULL THEN
+    RAISE EXCEPTION 'Not signed in' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM auth.users WHERE id = uid;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_my_account() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_my_account() TO authenticated;

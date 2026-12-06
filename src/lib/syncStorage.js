@@ -1,0 +1,82 @@
+// Small localStorage wrappers for sync bookkeeping.
+
+const TOMBSTONES_KEY = 'verso_tombstones'
+const SYNC_STATE_KEY = 'verso_sync_state'
+const TOMBSTONE_TTL = 90 * 24 * 60 * 60 * 1000
+
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return fallback
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch (e) {
+    console.error(`Failed to save ${key}`, e)
+  }
+}
+
+/** { [poemId]: deletedAt } — deletions not yet confirmed by the server. */
+export function readTombstones() {
+  const tombs = readJson(TOMBSTONES_KEY, {})
+  // Without an account nobody consumes tombstones: drop old ones
+  const cutoff = Date.now() - TOMBSTONE_TTL
+  let pruned = false
+  for (const [id, at] of Object.entries(tombs)) {
+    if (typeof at !== 'number' || at < cutoff) {
+      delete tombs[id]
+      pruned = true
+    }
+  }
+  if (pruned) writeTombstones(tombs)
+  return tombs
+}
+
+export function writeTombstones(tombs) {
+  writeJson(TOMBSTONES_KEY, tombs)
+}
+
+export function addTombstone(id) {
+  const tombs = readTombstones()
+  tombs[id] = Date.now()
+  writeTombstones(tombs)
+}
+
+export function removeTombstone(id) {
+  const tombs = readTombstones()
+  if (id in tombs) {
+    delete tombs[id]
+    writeTombstones(tombs)
+  }
+}
+
+/** { userId, cursor (ISO time), synced: { [poemId]: modifiedAt }, lastSyncedAt } */
+export function readSyncState() {
+  const state = readJson(SYNC_STATE_KEY, null)
+  if (!state || typeof state.userId !== 'string') return null
+  return {
+    userId: state.userId,
+    cursor: typeof state.cursor === 'string' ? state.cursor : null,
+    synced: state.synced && typeof state.synced === 'object' ? state.synced : {},
+    lastSyncedAt: Number(state.lastSyncedAt) || null,
+  }
+}
+
+export function writeSyncState(state) {
+  if (!state) {
+    try {
+      localStorage.removeItem(SYNC_STATE_KEY)
+    } catch {
+      // ignore
+    }
+    return
+  }
+  writeJson(SYNC_STATE_KEY, state)
+}

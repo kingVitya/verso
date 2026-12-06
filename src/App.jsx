@@ -9,6 +9,7 @@ import CatalogView from './components/CatalogView'
 import { useLibrary, LAST_EXPORT_KEY } from './hooks/useLibrary'
 import { useTheme } from './hooks/useTheme'
 import { useSettings } from './hooks/useSettings'
+import { useAccount } from './hooks/useAccount'
 import { parseAndFetchPoem } from './lib/shareParser'
 import { findPoemByText } from './lib/poemSignature'
 
@@ -27,6 +28,9 @@ const readTimestamp = (key) => {
 function App() {
   const {
     poems,
+    poemsRef,
+    replacePoems,
+    clearLibrary,
     addPoem,
     updatePoem,
     deletePoem,
@@ -35,6 +39,7 @@ function App() {
     exportLibrary,
     importLibrary
   } = useLibrary()
+  const account = useAccount({ poems, poemsRef, replacePoems, clearLibrary })
   const { theme, setTheme } = useTheme()
   const {
     sliderStep,
@@ -77,6 +82,7 @@ function App() {
   // Date.now() is read once per mount, so the reminder doesn't flicker on re-render
   const [mountedAt] = useState(() => Date.now())
   const showBackupReminder =
+    !account.user &&
     poems.length >= BACKUP_REMINDER_MIN_POEMS &&
     mountedAt - backupCheckedAt > BACKUP_REMINDER_INTERVAL
 
@@ -146,6 +152,22 @@ function App() {
     // Runs once on mount: poems/addPoem are read from the first render on purpose.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Feedback after returning from Google / the email link
+  const redirectHandledRef = useRef(false)
+  const signedInEmail = account.user?.email
+  useEffect(() => {
+    if (!account.cameFromRedirect || redirectHandledRef.current) return
+    if (signedInEmail) {
+      redirectHandledRef.current = true
+      showToast(`Вы вошли: ${signedInEmail}`)
+    } else if (account.authError) {
+      redirectHandledRef.current = true
+      setActiveTab('settings')
+    }
+    // showToast is recreated every render; the ref makes this run once
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account.cameFromRedirect, signedInEmail, account.authError])
 
   // Scroll to top whenever the visible screen changes
   useEffect(() => {
@@ -234,6 +256,7 @@ function App() {
             setWrapLines={setWrapLines}
             onExport={handleExport}
             onImport={importLibrary}
+            account={account}
           />
         )}
 

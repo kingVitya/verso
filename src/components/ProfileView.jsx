@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import { pluralRu } from '../lib/format'
+import AccountSection from './AccountSection'
 
 const THEME_OPTIONS = [
   { id: 'light', label: 'Светлая', icon: Sun },
@@ -80,7 +81,8 @@ export default function ProfileView({
   wrapLines = true,
   setWrapLines = () => {},
   onExport = () => {},
-  onImport = () => {}
+  onImport = () => {},
+  account = null,
 }) {
   const [backupMessage, setBackupMessage] = useState(null)
   const fileInputRef = useRef(null)
@@ -218,9 +220,13 @@ export default function ProfileView({
         </div>
       </Section>
 
+      {account && <AccountSection account={account} poemsCount={poemsCount} />}
+
       <Section
         title="Копия библиотеки"
-        description={`${poemsCount} ${pluralRu(poemsCount, ['стих хранится', 'стиха хранятся', 'стихов хранятся'])} только в этом браузере. Скачайте копию, чтобы перенести их на другое устройство или не потерять.`}
+        description={account?.user
+          ? 'Стихи синхронизируются с аккаунтом. Копию в файл можно скачать на всякий случай.'
+          : `${poemsCount} ${pluralRu(poemsCount, ['стих хранится', 'стиха хранятся', 'стихов хранятся'])} только в этом браузере. Скачайте копию, чтобы перенести их на другое устройство или не потерять.`}
       >
         <input
           type="file"

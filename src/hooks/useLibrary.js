@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { v4 as uuidv4 } from 'uuid'
+import { addTombstone, removeTombstone, writeTombstones } from '../lib/syncStorage'
+import { POEM_ID_RE } from '../lib/cloudSync'
 
 export const MAX_TITLE_LENGTH = 150
 export const MAX_TEXT_LENGTH = 30000
@@ -16,8 +18,12 @@ export function useLibrary() {
     }
   })
 
+  // Latest committed list, for code that runs outside React's render (cloud sync)
+  const poemsRef = useRef(poems)
+
   const isInitialMount = useRef(true)
   useEffect(() => {
+    poemsRef.current = poems
     if (isInitialMount.current) {
       isInitialMount.current = false
       return
@@ -35,12 +41,14 @@ export function useLibrary() {
     const defaultTitle = firstLine.substring(0, 30) + (firstLine.length > 30 ? '...' : '')
     const trimmedTitle = (title?.trim() || defaultTitle).slice(0, MAX_TITLE_LENGTH)
     const newId = uuidv4()
-    
+    const now = Date.now()
+
     const newPoem = {
       id: newId,
       title: trimmedTitle,
       text: trimmedText,
-      createdAt: Date.now(),
+      createdAt: now,
+      modifiedAt: now,
       lastPracticedAt: null,
       practiceCount: 0,
     }
@@ -57,7 +65,8 @@ export function useLibrary() {
           ...p,
           text: trimmedText,
           title: (title?.trim() || p.title).slice(0, MAX_TITLE_LENGTH),
-          updatedAt: Date.now()
+          updatedAt: Date.now(),
+          modifiedAt: Date.now(),
         }
       }
       return p
@@ -71,6 +80,7 @@ export function useLibrary() {
           ...p,
           lastPracticedAt: Date.now(),
           practiceCount: (p.practiceCount || 0) + 1,
+          modifiedAt: Date.now(),
         }
       }
       return p
@@ -78,11 +88,15 @@ export function useLibrary() {
   }
 
   const deletePoem = (id) => {
+    // Remember the deletion so a signed-in account removes it from the cloud too
+    addTombstone(id)
     setPoems(prev => prev.filter(p => p.id !== id))
   }
 
   // Undo for deletePoem: puts the poem back at its previous position
-  const restorePoem = (poem, index = 0) => {
+  const restorePoem = (original, index = 0) => {
+    removeTombstone(original.id)
+    const poem = { ...original, modifiedAt: Date.now() }
     setPoems(prev => {
       if (prev.some(p => p.id === poem.id)) return prev
       const next = [...prev]
@@ -151,7 +165,8 @@ export function useLibrary() {
       if (!item || typeof item.text !== 'string' || !item.text.trim()) {
         continue
       }
-      const itemId = item.id || uuidv4()
+      // Cloud sync accepts only simple IDs; anything else gets a fresh one
+      const itemId = typeof item.id === 'string' && POEM_ID_RE.test(item.id) ? item.id : uuidv4()
       if (existingIds.has(itemId)) {
         skippedCount++
         continue
@@ -165,6 +180,7 @@ export function useLibrary() {
         updatedAt: item.updatedAt || undefined,
         lastPracticedAt: item.lastPracticedAt || null,
         practiceCount: item.practiceCount || 0,
+        modifiedAt: Date.now(),
       })
       existingIds.add(itemId)
     }
@@ -177,8 +193,24 @@ export function useLibrary() {
     return { importedCount: toAdd.length, skippedCount }
   }
 
+  // Used by cloud sync to apply merged data from the server
+  const replacePoems = (next) => {
+    poemsRef.current = next
+    setPoems(next)
+  }
+
+  // Sign-out on a shared device: wipe the local library
+  const clearLibrary = () => {
+    poemsRef.current = []
+    writeTombstones({})
+    setPoems([])
+  }
+
   return { 
     poems, 
+    poemsRef,
+    replacePoems,
+    clearLibrary,
     addPoem, 
     updatePoem, 
     deletePoem, 
