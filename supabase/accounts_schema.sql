@@ -92,7 +92,7 @@ CREATE TRIGGER user_poems_before_write
   BEFORE INSERT OR UPDATE ON public.user_poems
   FOR EACH ROW EXECUTE FUNCTION public.user_poems_before_write();
 
--- At most 1000 rows (poems + deletion markers) per user
+-- At most 1000 active (non-deleted) poems per user, guarded against concurrent inserts
 CREATE OR REPLACE FUNCTION public.user_poems_enforce_limit()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -100,10 +100,19 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.user_poems WHERE user_id = NEW.user_id AND id = NEW.id) THEN
-    RETURN NEW; -- upsert of an existing row, not a new one
+  IF NEW.deleted THEN
+    RETURN NEW;
   END IF;
-  IF (SELECT count(*) FROM public.user_poems WHERE user_id = NEW.user_id) >= 1000 THEN
+  IF TG_OP = 'UPDATE' AND NOT OLD.deleted THEN
+    RETURN NEW;
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext(NEW.user_id::text));
+
+  IF EXISTS (SELECT 1 FROM public.user_poems WHERE user_id = NEW.user_id AND id = NEW.id AND NOT deleted) THEN
+    RETURN NEW; -- upsert of an existing active row
+  END IF;
+  IF (SELECT count(*) FROM public.user_poems WHERE user_id = NEW.user_id AND NOT deleted) >= 1000 THEN
     RAISE EXCEPTION 'Library limit reached (1000 poems)' USING ERRCODE = 'P0001';
   END IF;
   RETURN NEW;
@@ -114,8 +123,26 @@ REVOKE ALL ON FUNCTION public.user_poems_enforce_limit() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS user_poems_enforce_limit ON public.user_poems;
 CREATE TRIGGER user_poems_enforce_limit
-  BEFORE INSERT ON public.user_poems
+  BEFORE INSERT OR UPDATE ON public.user_poems
   FOR EACH ROW EXECUTE FUNCTION public.user_poems_enforce_limit();
+
+CREATE OR REPLACE FUNCTION public.cleanup_old_tombstones(p_older_than interval DEFAULT interval '90 days')
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  n integer;
+BEGIN
+  DELETE FROM public.user_poems
+  WHERE deleted AND server_updated_at < now() - p_older_than;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.cleanup_old_tombstones(interval) FROM PUBLIC, anon, authenticated;
 
 -- ------------------------------------------------------------------------------
 -- "Delete my account": removes the auth user; their poems go with it (CASCADE)

@@ -5,7 +5,10 @@ import {
   applyPushed,
   chunkRows,
   poemToRow,
+  rowToPoem,
   tombstoneToRow,
+  isCrossAccountSwitch,
+  MAX_PRACTICE_COUNT,
 } from '../cloudSync'
 
 const poem = (id, modifiedAt, extra = {}) => ({
@@ -109,5 +112,43 @@ describe('push bookkeeping', () => {
     const chunks = chunkRows(big)
     expect(chunks.length).toBeGreaterThan(1)
     expect(chunks.flat()).toHaveLength(5)
+  })
+})
+
+describe('cross-account isolation & sanitization', () => {
+  it('detects switching between two distinct signed-in accounts', () => {
+    expect(isCrossAccountSwitch('user-a', 'user-b')).toBe(true)
+    expect(isCrossAccountSwitch('user-a', 'user-a')).toBe(false)
+    expect(isCrossAccountSwitch(null, 'user-b')).toBe(false)
+    expect(isCrossAccountSwitch('user-a', null)).toBe(false)
+  })
+
+  it('clamps practice_count and sanitizes invalid timestamps in poemToRow / rowToPoem', () => {
+    const dirty = {
+      id: 'p1',
+      title: 'T',
+      text: 'Body',
+      createdAt: 'not-a-number',
+      modifiedAt: -50,
+      lastPracticedAt: Infinity,
+      practiceCount: 99_999_999,
+    }
+    const r = poemToRow(dirty, 'u1')
+    expect(r.practice_count).toBe(MAX_PRACTICE_COUNT)
+    expect(r.created_at).toBe(0)
+    expect(r.modified_at).toBe(0)
+    expect(r.last_practiced_at).toBeNull()
+
+    const back = rowToPoem({
+      id: 'p1',
+      title: 'T',
+      text: 'Body',
+      created_at: 1000,
+      modified_at: 2000,
+      last_practiced_at: -10,
+      practice_count: -5,
+    })
+    expect(back.practiceCount).toBe(0)
+    expect(back.lastPracticedAt).toBeNull()
   })
 })

@@ -4,15 +4,13 @@ import clsx from 'clsx'
 import MemorizeText from './MemorizeText'
 import { normalizePoemText } from '../lib/supabase'
 import { pluralRu } from '../lib/format'
+import { SELECTED_PARTS_KEY } from '../lib/syncStorage'
 
 // Spending this long with a poem in one visit counts as a repetition.
 // Only time while the page is actually on screen is counted.
 const SESSION_GOAL_SECONDS = 10 * 60
 const MIN_FONT = 12
 const MAX_FONT = 24
-
-// Selected parts per poem: { [poemId]: number[] }
-const SELECTED_PARTS_KEY = 'verso_selected_parts'
 
 function readSelectedPartsMap() {
   try {

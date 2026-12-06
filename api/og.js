@@ -8,16 +8,42 @@ export const config = { runtime: 'edge' }
 const INK = '#2f5a46'
 const PAPER = '#faf8f3'
 
-// Loads only the glyphs we draw, so Cyrillic works and the font stays tiny
-async function loadFont(family, weight, italic, text) {
+// Fixed glyph subset: prevents leaking user poem text to Google Fonts and allows caching per isolate.
+const STATIC_GLYPHS =
+  'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ' +
+  'абвгдеёжзийклмнопрстуфхцчшщъыьэюя' +
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ' +
+  'abcdefghijklmnopqrstuvwxyz' +
+  '0123456789' +
+  ' .,;:!?—–-«»"\'()…·/#+'
+
+let fontsPromise = null
+
+async function loadFont(family, weight, italic) {
   const axis = italic ? `ital,wght@1,${weight}` : `wght@${weight}`
-  const cssUrl = `https://fonts.googleapis.com/css2?family=${family}:${axis}&text=${encodeURIComponent(text)}`
+  const cssUrl = `https://fonts.googleapis.com/css2?family=${family}:${axis}&text=${encodeURIComponent(STATIC_GLYPHS)}`
   const css = await (await fetch(cssUrl, { signal: AbortSignal.timeout(4000) })).text()
   const match = css.match(/src: url\((.+?)\) format\('(opentype|truetype)'\)/)
-  if (!match) throw new Error('Font not found')
+  if (!match || !match[1].startsWith('https://fonts.gstatic.com/')) {
+    throw new Error('Font not found')
+  }
   const res = await fetch(match[1], { signal: AbortSignal.timeout(4000) })
   if (!res.ok) throw new Error('Font download failed')
   return res.arrayBuffer()
+}
+
+function getFonts() {
+  if (!fontsPromise) {
+    fontsPromise = Promise.all([
+      loadFont('Lora', 400, false),
+      loadFont('Lora', 600, false),
+      loadFont('Lora', 400, true),
+    ]).catch((err) => {
+      fontsPromise = null
+      throw err
+    })
+  }
+  return fontsPromise
 }
 
 // Tiny hyperscript: satori takes plain { type, props } objects, no JSX needed
@@ -63,26 +89,28 @@ export default async function handler(request) {
   let found = false
   let tagline = 'Бесплатно и без рекламы'
 
-  if (id && SHARE_ID_RE.test(id)) {
-    const poem = await fetchSharedPoem(id)
-    if (poem) {
-      found = true
-      tagline = 'Учите наизусть'
-      title = truncate(previewTitle(poem), 70)
-      const all = poemLines(poem.text)
-      const body = all[0] === previewTitle(poem) ? all.slice(1) : all
-      lines = body.slice(0, title.length > 40 ? 3 : 4).map((l) => truncate(l, 48))
+  if (id) {
+    const poem = SHARE_ID_RE.test(id) ? await fetchSharedPoem(id) : null
+    if (!poem) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: new URL('/api/og', url).toString(),
+          'cache-control': 'public, max-age=300',
+        },
+      })
     }
+    found = true
+    tagline = 'Учите наизусть'
+    title = truncate(previewTitle(poem), 70)
+    const all = poemLines(poem.text)
+    const body = all[0] === previewTitle(poem) ? all.slice(1) : all
+    lines = body.slice(0, title.length > 40 ? 3 : 4).map((l) => truncate(l, 48))
   }
 
   const host = url.host
-  const allText = `Verso ${tagline} ${title} ${lines.join(' ')} ${host}…—`
   try {
-    const [regular, semibold, italic] = await Promise.all([
-      loadFont('Lora', 400, false, allText),
-      loadFont('Lora', 600, false, allText),
-      loadFont('Lora', 400, true, allText),
-    ])
+    const [regular, semibold, italic] = await getFonts()
     return new ImageResponse(card({ title, lines, host, tagline }), {
       width: 1200,
       height: 630,
@@ -92,9 +120,9 @@ export default async function handler(request) {
         { name: 'Lora', data: italic, weight: 400, style: 'italic' },
       ],
       headers: {
-        'cache-control': found || !id
-          ? 'public, max-age=86400, s-maxage=604800, immutable'
-          : 'public, max-age=300',
+        'cache-control': found
+          ? 'public, max-age=3600, s-maxage=86400'
+          : 'public, max-age=86400, s-maxage=604800, immutable',
       },
     })
   } catch (err) {

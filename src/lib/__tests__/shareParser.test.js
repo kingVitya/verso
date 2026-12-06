@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import LZString from 'lz-string'
-import { parseAndFetchPoem } from '../shareParser'
+import {
+  parseAndFetchPoem,
+  MAX_COMPRESSED_LENGTH,
+  MAX_DECOMPRESSED_LENGTH,
+} from '../shareParser'
 
 describe('parseAndFetchPoem', () => {
   it('throws an error for empty input', async () => {
@@ -48,5 +52,17 @@ describe('parseAndFetchPoem', () => {
 
   it('throws an error when invalid string is passed', async () => {
     await expect(parseAndFetchPoem('not a valid url or code !@#$%')).rejects.toThrow()
+  })
+
+  it('rejects oversized compressed share strings before decompression', async () => {
+    const oversized = 'A'.repeat(MAX_COMPRESSED_LENGTH + 1)
+    await expect(parseAndFetchPoem(`https://verso.app/?share=${oversized}`)).rejects.toThrow('слишком длинная')
+  })
+
+  it('rejects decompression bombs exceeding MAX_DECOMPRESSED_LENGTH', async () => {
+    const hugeText = 'А'.repeat(MAX_DECOMPRESSED_LENGTH + 500)
+    const compressed = LZString.compressToEncodedURIComponent(hugeText)
+    expect(compressed.length).toBeLessThan(MAX_COMPRESSED_LENGTH)
+    await expect(parseAndFetchPoem(`https://verso.app/?share=${compressed}`)).rejects.toThrow('превышают допустимый размер')
   })
 })

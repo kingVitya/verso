@@ -38,6 +38,7 @@ export default function LibraryView({
   showBackupReminder = false,
   onBackupNow = () => {},
   onDismissBackup = () => {},
+  accessToken = null,
 }) {
   const [menuPoemId, setMenuPoemId] = useState(null)
   const [sharingPoemId, setSharingPoemId] = useState(null)
@@ -50,7 +51,7 @@ export default function LibraryView({
 
     let shareUrl = ''
     try {
-      const shortId = await sharePoemToSupabase(poem.text, poem.title)
+      const shortId = await sharePoemToSupabase(poem.text, poem.title, accessToken)
       shareUrl = `${window.location.origin}${window.location.pathname}?p=${shortId}`
     } catch (err) {
       console.warn('Supabase share error, falling back to local compression:', err)

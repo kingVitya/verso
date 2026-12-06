@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { MAX_TITLE_LENGTH, MAX_TEXT_LENGTH } from '../../hooks/useLibrary'
+import {
+  MAX_TITLE_LENGTH,
+  MAX_TEXT_LENGTH,
+  MAX_IMPORT_FILE_BYTES,
+  MAX_LIBRARY_POEMS,
+  MAX_PRACTICE_COUNT,
+  parseLibraryBackup,
+} from '../../hooks/useLibrary'
 
 describe('Library Backup & Validation Rules', () => {
   it('enforces maximum length boundaries', () => {
@@ -17,16 +24,47 @@ describe('Library Backup & Validation Rules', () => {
       }
     ])
 
-    const parsed = JSON.parse(validJson)
-    expect(Array.isArray(parsed)).toBe(true)
-    expect(parsed[0].id).toBe('test-1')
-    expect(parsed[0].title.length).toBeLessThanOrEqual(MAX_TITLE_LENGTH)
-    expect(parsed[0].text.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH)
+    const { toAdd, skippedCount } = parseLibraryBackup(validJson)
+    expect(skippedCount).toBe(0)
+    expect(toAdd).toHaveLength(1)
+    expect(toAdd[0].id).toBe('test-1')
+    expect(toAdd[0].title.length).toBeLessThanOrEqual(MAX_TITLE_LENGTH)
+    expect(toAdd[0].text.length).toBeLessThanOrEqual(MAX_TEXT_LENGTH)
+  })
+
+  it('rejects oversized backup strings and arrays exceeding MAX_LIBRARY_POEMS', () => {
+    const huge = 'x'.repeat(MAX_IMPORT_FILE_BYTES + 1)
+    expect(() => parseLibraryBackup(huge)).toThrow('Файл слишком большой')
+
+    const tooMany = Array.from({ length: MAX_LIBRARY_POEMS + 1 }, (_, i) => ({
+      id: `p-${i}`,
+      text: 'Стих',
+    }))
+    expect(() => parseLibraryBackup(JSON.stringify(tooMany))).toThrow('слишком много стихов')
+  })
+
+  it('sanitizes practiceCount, createdAt, and lastPracticedAt on import', () => {
+    const now = Date.now()
+    const payload = JSON.stringify({
+      poems: [
+        {
+          id: 'p-dirty',
+          title: 'Заголовок',
+          text: 'Текст стиха',
+          practiceCount: 99_999_999,
+          createdAt: -100,
+          lastPracticedAt: now + 10 * 365 * 24 * 60 * 60 * 1000,
+        },
+      ],
+    })
+    const { toAdd } = parseLibraryBackup(payload)
+    expect(toAdd[0].practiceCount).toBe(MAX_PRACTICE_COUNT)
+    expect(toAdd[0].createdAt).toBeGreaterThanOrEqual(now - 5000)
+    expect(toAdd[0].lastPracticedAt).toBeNull()
   })
 
   it('detects corrupted or non-array backup data', () => {
     const invalidObj = JSON.stringify({ error: 'not an array' })
-    const parsed = JSON.parse(invalidObj)
-    expect(Array.isArray(parsed)).toBe(false)
+    expect(() => parseLibraryBackup(invalidObj)).toThrow('Некорректный формат')
   })
 })

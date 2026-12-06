@@ -18,17 +18,26 @@ const GENERIC = {
   description: 'Слова скрываются по одному, а вы вспоминаете. Бесплатно, без рекламы и регистрации.',
 }
 
+const MAX_COMPRESSED_SHARE_LEN = 16000
+const MAX_DECOMPRESSED_SHARE_LEN = 35000
+
 function decodeCompressedShare(data) {
+  if (!data || data.length > MAX_COMPRESSED_SHARE_LEN) return null
   try {
     const raw = LZString.decompressFromEncodedURIComponent(data)
-    if (!raw) return null
+    if (!raw || raw.length > MAX_DECOMPRESSED_SHARE_LEN) return null
     try {
       const parsed = JSON.parse(raw)
-      if (parsed && typeof parsed.text === 'string') return { title: String(parsed.title || ''), text: parsed.text }
+      if (parsed && typeof parsed.text === 'string') {
+        return {
+          title: String(parsed.title || '').slice(0, 150),
+          text: parsed.text.slice(0, 30000),
+        }
+      }
     } catch {
       // older links carried plain text
     }
-    return { title: '', text: raw }
+    return { title: '', text: raw.slice(0, 30000) }
   } catch {
     return null
   }
@@ -81,11 +90,15 @@ export default async function middleware(request) {
   if (!id && !compressed) return // the home page has static tags in index.html
 
   let poem = null
+  let isDbShare = false
   let image = `${url.origin}/api/og`
   if (id && SHARE_ID_RE.test(id)) {
     poem = await fetchSharedPoem(id)
-    if (poem) image = `${url.origin}/api/og?p=${encodeURIComponent(id)}`
-  } else if (compressed && compressed.length <= 60000) {
+    if (poem) {
+      isDbShare = true
+      image = `${url.origin}/api/og?p=${encodeURIComponent(id)}`
+    }
+  } else if (compressed && compressed.length <= MAX_COMPRESSED_SHARE_LEN) {
     poem = decodeCompressedShare(compressed)
   }
   if (!poem) return
@@ -107,8 +120,9 @@ export default async function middleware(request) {
   return new Response(html, {
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      // Shared poems never change, so caches may keep the preview for a day
-      'cache-control': 'public, max-age=3600, s-maxage=86400',
+      'vary': 'User-Agent',
+      // Only DB-backed shares are cached in shared CDN; compressed shares stay private
+      'cache-control': isDbShare ? 'public, max-age=3600, s-maxage=3600' : 'private, no-store',
       'x-robots-tag': 'noindex',
     },
   })

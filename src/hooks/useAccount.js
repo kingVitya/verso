@@ -7,8 +7,16 @@ import {
   authRedirectUrl,
   authErrorMessage,
 } from '../lib/authClient'
-import { mergeRemote, collectPushRows, applyPushed, chunkRows } from '../lib/cloudSync'
-import { readTombstones, writeTombstones, readSyncState, writeSyncState } from '../lib/syncStorage'
+import { mergeRemote, collectPushRows, applyPushed, chunkRows, isCrossAccountSwitch } from '../lib/cloudSync'
+import {
+  readTombstones,
+  writeTombstones,
+  readSyncState,
+  writeSyncState,
+  readLibraryOwner,
+  writeLibraryOwner,
+  clearSelectedParts,
+} from '../lib/syncStorage'
 
 const PULL_PAGE = 500
 const CURSOR_OVERLAP_MS = 60 * 1000
@@ -144,22 +152,28 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
       setSyncStatus('syncing')
       try {
         let state = readSyncState()
-        const full = !state || state.userId !== userId
+        const prevOwner = readLibraryOwner() || state?.userId || null
+        const switchingAccount = isCrossAccountSwitch(prevOwner, userId)
+        const full = switchingAccount || !state || state.userId !== userId
         if (full) state = { userId, cursor: null, synced: {}, lastSyncedAt: null }
 
         // 1. Pull what changed in the cloud
         const pulled = await pullRows(client, userId, full ? null : state.cursor)
 
-        // Merge synchronously right after the await, against the freshest local data
+        // Merge synchronously right after the await, against the freshest local data.
+        // If switching from another signed-in account whose local data remained on device,
+        // never absorb the previous owner's poems or tombstones into the new account.
         const merged = mergeRemote({
-          poems: poemsRef.current,
-          tombstones: readTombstones(),
+          poems: switchingAccount ? [] : poemsRef.current,
+          tombstones: switchingAccount ? {} : readTombstones(),
           synced: state.synced,
           rows: pulled.rows,
           full,
         })
-        if (merged.poems !== poemsRef.current) replacePoems(merged.poems)
+        if (switchingAccount || merged.poems !== poemsRef.current) replacePoems(merged.poems)
+        if (switchingAccount) clearSelectedParts()
         writeTombstones(merged.tombstones)
+        writeLibraryOwner(userId)
         state = { ...state, synced: merged.synced, cursor: pulled.cursor || state.cursor }
         writeSyncState(state)
 
@@ -273,6 +287,7 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
 
   const signOut = useCallback(async ({ wipeDevice = false } = {}) => {
     if (!client) return
+    const currentUserId = userId
     // Last chance to upload unsynced edits
     try {
       await runSync()
@@ -285,11 +300,17 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
     setLastSyncedAt(null)
     setSyncError(null)
     setSyncStatus('idle')
-    if (wipeDevice) clearLibrary()
-  }, [client, runSync, clearLibrary])
+    if (wipeDevice) {
+      clearLibrary()
+    } else if (currentUserId) {
+      // Mark remaining local poems as belonging to the previous user so another account won't absorb them
+      writeLibraryOwner(currentUserId)
+    }
+  }, [client, userId, runSync, clearLibrary])
 
-  const deleteAccount = useCallback(async () => {
+  const deleteAccount = useCallback(async ({ wipeDevice = false } = {}) => {
     if (!client) return
+    const currentUserId = userId
     const { error } = await client.rpc('delete_my_account')
     if (error) throw Object.assign(new Error('Не удалось удалить аккаунт. Попробуйте позже.'), { cause: error })
     await client.auth.signOut({ scope: 'local' }).catch(() => {})
@@ -297,7 +318,12 @@ export function useAccount({ poems, poemsRef, replacePoems, clearLibrary }) {
     writeSyncState(null)
     setLastSyncedAt(null)
     setSyncStatus('idle')
-  }, [client])
+    if (wipeDevice) {
+      clearLibrary()
+    } else if (currentUserId) {
+      writeLibraryOwner(currentUserId)
+    }
+  }, [client, userId, clearLibrary])
 
   return {
     user,

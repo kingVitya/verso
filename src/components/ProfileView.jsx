@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import clsx from 'clsx'
 import { pluralRu } from '../lib/format'
+import { MAX_IMPORT_FILE_BYTES } from '../hooks/useLibrary'
 import AccountSection from './AccountSection'
 
 const THEME_OPTIONS = [
@@ -105,6 +106,14 @@ export default function ProfileView({
   const handleFileChange = (e) => {
     const file = e.target.files?.[0]
     if (!file) return
+
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      showMessage({ type: 'error', text: 'Файл слишком большой (максимум 5 МБ)' }, 6000)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
+      return
+    }
 
     const reader = new FileReader()
     reader.onload = (event) => {

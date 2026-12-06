@@ -320,6 +320,7 @@ function App() {
                 showBackupReminder={showBackupReminder}
                 onBackupNow={handleExport}
                 onDismissBackup={dismissBackupReminder}
+                accessToken={account.accessToken}
               />
             )}
 

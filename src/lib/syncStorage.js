@@ -2,6 +2,8 @@
 
 const TOMBSTONES_KEY = 'verso_tombstones'
 const SYNC_STATE_KEY = 'verso_sync_state'
+const OWNER_KEY = 'verso_library_owner'
+export const SELECTED_PARTS_KEY = 'verso_selected_parts'
 const TOMBSTONE_TTL = 90 * 24 * 60 * 60 * 1000
 
 function readJson(key, fallback) {
@@ -79,4 +81,33 @@ export function writeSyncState(state) {
     return
   }
   writeJson(SYNC_STATE_KEY, state)
+}
+
+export function readLibraryOwner() {
+  try {
+    const val = localStorage.getItem(OWNER_KEY)
+    return val || null
+  } catch {
+    return null
+  }
+}
+
+export function writeLibraryOwner(userId) {
+  try {
+    if (!userId) {
+      localStorage.removeItem(OWNER_KEY)
+    } else {
+      localStorage.setItem(OWNER_KEY, String(userId))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSelectedParts() {
+  try {
+    localStorage.removeItem(SELECTED_PARTS_KEY)
+  } catch {
+    // ignore
+  }
 }

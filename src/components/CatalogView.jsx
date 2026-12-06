@@ -462,6 +462,7 @@ export default function CatalogView({ onPractice, onAddToLibrary, userPoems = []
           <input
             type="search"
             value={searchQuery}
+            maxLength={100}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Автор, название или строчка"
             aria-label="Поиск по каталогу"

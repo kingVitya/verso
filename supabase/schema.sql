@@ -2,11 +2,12 @@
 -- VERSO: Supabase Database Schema & Security Matrix
 -- ==============================================================================
 -- Architecture:
--- 1. Anonymous users can ONLY insert a new shared poem with strict length validation.
--- 2. Direct table SELECT is DENIED for anon (RLS enabled, 0 SELECT policies).
--- 3. Anonymous users can ONLY fetch a specific poem if they know its exact ID
---    via the SECURITY DEFINER RPC function `get_shared_poem(p_id)`.
--- 4. UPDATE and DELETE are DENIED for anonymous users.
+-- 1. Shared poems are created exclusively via `create_shared_poem(p_title, p_text)`,
+--    which generates a cryptographic random ID server-side and sets an expiration.
+-- 2. Direct table SELECT, INSERT, UPDATE, and DELETE are DENIED for anon/authenticated.
+-- 3. Anyone can fetch a non-expired poem only if they know its exact ID via
+--    the SECURITY DEFINER RPC function `get_shared_poem(p_id)`.
+-- 4. Authenticated owners can revoke their own links via `delete_shared_poem(p_id)`.
 -- ==============================================================================
 
 -- 1. Table Definition with Strong Integrity Constraints
@@ -14,10 +15,12 @@ CREATE TABLE IF NOT EXISTS public.shared_poems (
   id text PRIMARY KEY,
   title text DEFAULT '',
   text text NOT NULL,
+  owner_id uuid REFERENCES auth.users (id) ON DELETE CASCADE,
   created_at timestamptz DEFAULT timezone('utc'::text, now()) NOT NULL,
+  expires_at timestamptz DEFAULT (timezone('utc'::text, now()) + interval '90 days'),
 
   -- Constraints:
-  -- - ID: 6 to 16 alphanumeric / underscore / hyphen characters (NanoID format)
+  -- - ID: 6 to 16 alphanumeric / underscore / hyphen characters
   -- - Title: max 150 characters
   -- - Text: between 1 and 30,000 characters (~5,000 words, prevents spam / bloating)
   CONSTRAINT valid_id_format CHECK (id ~ '^[a-zA-Z0-9_-]{6,16}$'),
@@ -25,24 +28,65 @@ CREATE TABLE IF NOT EXISTS public.shared_poems (
   CONSTRAINT text_length_limit CHECK (length(text) > 0 AND length(text) <= 30000)
 );
 
+-- Safe migrations for existing deployments
+ALTER TABLE public.shared_poems
+  ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES auth.users (id) ON DELETE CASCADE;
+ALTER TABLE public.shared_poems
+  ADD COLUMN IF NOT EXISTS expires_at timestamptz DEFAULT (timezone('utc'::text, now()) + interval '90 days');
+
+CREATE INDEX IF NOT EXISTS idx_shared_poems_expires_at
+  ON public.shared_poems (expires_at);
+
 -- 2. Enable Row Level Security (RLS)
 ALTER TABLE public.shared_poems ENABLE ROW LEVEL SECURITY;
 
 -- 3. Security Policies:
--- Allow anyone (anon) to insert a shared poem (guarded by check constraints)
+-- Direct inserts/reads/updates/deletes are denied; mutations go through RPCs below.
 DROP POLICY IF EXISTS "Allow anonymous insert on shared_poems" ON public.shared_poems;
-CREATE POLICY "Allow anonymous insert on shared_poems"
-  ON public.shared_poems
-  FOR INSERT
-  TO anon, authenticated
-  WITH CHECK (true);
+REVOKE INSERT, UPDATE, DELETE ON public.shared_poems FROM anon, authenticated;
 
--- Note: Because RLS is active and NO SELECT policy is defined for anon,
--- direct `SELECT * FROM shared_poems` returns [] (blocked) for anonymous users.
+-- 4. Secure RPC Functions
+CREATE OR REPLACE FUNCTION public.create_shared_poem(p_title text DEFAULT '', p_text text DEFAULT '')
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_title text := left(trim(COALESCE(p_title, '')), 150);
+  v_text text := trim(COALESCE(p_text, ''));
+  v_id text;
+  v_attempt integer := 0;
+BEGIN
+  IF length(v_text) = 0 OR length(v_text) > 30000 THEN
+    RAISE EXCEPTION 'Invalid poem text length' USING ERRCODE = '22023';
+  END IF;
 
--- 4. Secure RPC Function for Retrieval by Exact ID
--- SECURITY DEFINER allows the function to read from public.shared_poems
--- while bypassing RLS only inside this strictly scoped query.
+  LOOP
+    v_attempt := v_attempt + 1;
+    v_id := substr(translate(encode(extensions.gen_random_bytes(8), 'base64'), '+/=', '_-'), 1, 10);
+    BEGIN
+      INSERT INTO public.shared_poems (id, title, text, owner_id, expires_at)
+      VALUES (
+        v_id,
+        v_title,
+        v_text,
+        auth.uid(),
+        timezone('utc'::text, now()) + interval '90 days'
+      );
+      RETURN v_id;
+    EXCEPTION WHEN unique_violation THEN
+      IF v_attempt >= 5 THEN
+        RAISE;
+      END IF;
+    END;
+  END LOOP;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_shared_poem(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.create_shared_poem(text, text) TO anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.get_shared_poem(p_id text)
 RETURNS TABLE (
   id text,
@@ -59,9 +103,48 @@ AS $$
     sp.text
   FROM public.shared_poems sp
   WHERE sp.id = p_id
+    AND (sp.expires_at IS NULL OR sp.expires_at > now())
   LIMIT 1;
 $$;
 
--- 5. Grant Execute Rights for the RPC function
 REVOKE ALL ON FUNCTION public.get_shared_poem(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_shared_poem(text) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.delete_shared_poem(p_id text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  uid uuid := auth.uid();
+BEGIN
+  IF uid IS NULL THEN
+    RAISE EXCEPTION 'Not signed in' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM public.shared_poems
+  WHERE id = p_id AND owner_id = uid;
+  RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_shared_poem(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_shared_poem(text) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.cleanup_expired_shared_poems()
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  n integer;
+BEGIN
+  DELETE FROM public.shared_poems
+  WHERE expires_at IS NOT NULL AND expires_at <= now();
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.cleanup_expired_shared_poems() FROM PUBLIC, anon, authenticated;

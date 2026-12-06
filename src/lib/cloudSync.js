@@ -11,23 +11,41 @@ import { poemTextSignature } from './poemSignature'
  */
 
 export const POEM_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+export const MAX_PRACTICE_COUNT = 1_000_000
 
 const MAX_TITLE = 150
 const MAX_TEXT = 30000
 
+function sanitizeInt(val, min, max, fallback = 0) {
+  const num = Number(val)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(max, Math.max(min, Math.round(num)))
+}
+
+function sanitizeTimestamp(val, fallback = 0) {
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < 0) return fallback
+  return Math.round(num)
+}
+
+export function isCrossAccountSwitch(prevOwner, nextUserId) {
+  return Boolean(prevOwner && nextUserId && prevOwner !== nextUserId)
+}
+
 export const modifiedAtOf = (poem) =>
-  Number(poem?.modifiedAt ?? poem?.updatedAt ?? poem?.createdAt ?? 0) || 0
+  sanitizeTimestamp(poem?.modifiedAt ?? poem?.updatedAt ?? poem?.createdAt ?? 0, 0)
 
 export function poemToRow(poem, userId) {
+  const lastPracticedAt = poem.lastPracticedAt ? sanitizeTimestamp(poem.lastPracticedAt, 0) : 0
   return {
     user_id: userId,
     id: poem.id,
     title: String(poem.title || '').slice(0, MAX_TITLE),
     text: String(poem.text || '').slice(0, MAX_TEXT),
-    created_at: Math.round(Number(poem.createdAt) || 0),
-    last_practiced_at: poem.lastPracticedAt ? Math.round(Number(poem.lastPracticedAt)) : null,
-    practice_count: Math.max(0, Math.round(Number(poem.practiceCount) || 0)),
-    modified_at: Math.round(modifiedAtOf(poem)),
+    created_at: sanitizeTimestamp(poem.createdAt, 0),
+    last_practiced_at: lastPracticedAt > 0 ? lastPracticedAt : null,
+    practice_count: sanitizeInt(poem.practiceCount, 0, MAX_PRACTICE_COUNT, 0),
+    modified_at: modifiedAtOf(poem),
     deleted: false,
   }
 }
@@ -41,20 +59,23 @@ export function tombstoneToRow(id, deletedAt, userId) {
     created_at: 0,
     last_practiced_at: null,
     practice_count: 0,
-    modified_at: Math.round(Number(deletedAt) || 0),
+    modified_at: sanitizeTimestamp(deletedAt, 0),
     deleted: true,
   }
 }
 
 export function rowToPoem(row) {
+  const modifiedAt = sanitizeTimestamp(row.modified_at, 0)
+  const createdAt = sanitizeTimestamp(row.created_at, 0) || modifiedAt || Date.now()
+  const lastPracticedAt = row.last_practiced_at ? sanitizeTimestamp(row.last_practiced_at, 0) : 0
   return {
     id: String(row.id),
     title: String(row.title || '').slice(0, MAX_TITLE),
     text: String(row.text || '').slice(0, MAX_TEXT),
-    createdAt: Number(row.created_at) || Number(row.modified_at) || Date.now(),
-    lastPracticedAt: row.last_practiced_at ? Number(row.last_practiced_at) : null,
-    practiceCount: Number(row.practice_count) || 0,
-    modifiedAt: Number(row.modified_at) || 0,
+    createdAt,
+    lastPracticedAt: lastPracticedAt > 0 ? lastPracticedAt : null,
+    practiceCount: sanitizeInt(row.practice_count, 0, MAX_PRACTICE_COUNT, 0),
+    modifiedAt,
   }
 }
 

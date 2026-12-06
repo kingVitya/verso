@@ -1,11 +1,95 @@
 import { useState, useEffect, useRef } from 'react'
 import { v4 as uuidv4 } from 'uuid'
-import { addTombstone, removeTombstone, writeTombstones } from '../lib/syncStorage'
-import { POEM_ID_RE } from '../lib/cloudSync'
+import { addTombstone, removeTombstone, writeTombstones, clearSelectedParts, writeLibraryOwner } from '../lib/syncStorage'
+import { POEM_ID_RE, MAX_PRACTICE_COUNT } from '../lib/cloudSync'
 
 export const MAX_TITLE_LENGTH = 150
 export const MAX_TEXT_LENGTH = 30000
+export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
+export const MAX_LIBRARY_POEMS = 1000
+export { MAX_PRACTICE_COUNT }
 export const LAST_EXPORT_KEY = 'verso_last_export'
+
+const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000
+
+function sanitizeBackupTimestamp(val, now, fallback) {
+  if (val === null || val === undefined || val === '') return fallback
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < 0 || num > now + ONE_YEAR_MS) return fallback
+  return Math.round(num)
+}
+
+function sanitizeBackupCount(val) {
+  const num = Number(val)
+  if (!Number.isFinite(num) || num < 0) return 0
+  return Math.min(MAX_PRACTICE_COUNT, Math.round(num))
+}
+
+export function parseLibraryBackup(jsonString, existingPoems = []) {
+  if (typeof jsonString !== 'string' || jsonString.length > MAX_IMPORT_FILE_BYTES) {
+    throw new Error('Файл слишком большой (максимум 5 МБ)')
+  }
+
+  let imported
+  try {
+    imported = JSON.parse(jsonString)
+  } catch {
+    throw new Error('Файл не является корректным JSON')
+  }
+
+  let poemsToImport = []
+
+  if (Array.isArray(imported)) {
+    poemsToImport = imported
+  } else if (imported && typeof imported === 'object' && Array.isArray(imported.poems)) {
+    poemsToImport = imported.poems
+  } else {
+    throw new Error('Некорректный формат: файл должен содержать список стихов')
+  }
+
+  if (poemsToImport.length > MAX_LIBRARY_POEMS) {
+    throw new Error('Файл содержит слишком много стихов (максимум 1000)')
+  }
+
+  const now = Date.now()
+  const existingIds = new Set(existingPoems.map((p) => p.id))
+  const toAdd = []
+  let skippedCount = 0
+  let limitReached = false
+
+  for (const item of poemsToImport) {
+    if (!item || typeof item.text !== 'string' || !item.text.trim()) {
+      continue
+    }
+    // Cloud sync accepts only simple IDs; anything else gets a fresh one
+    const itemId = typeof item.id === 'string' && POEM_ID_RE.test(item.id) ? item.id : uuidv4()
+    if (existingIds.has(itemId)) {
+      skippedCount++
+      continue
+    }
+    if (existingIds.size >= MAX_LIBRARY_POEMS) {
+      if (toAdd.length === 0) {
+        throw new Error('Достигнут предел библиотеки (1000 стихов)')
+      }
+      limitReached = true
+      break
+    }
+
+    toAdd.push({
+      id: itemId,
+      title: String(item.title || '').trim().slice(0, MAX_TITLE_LENGTH) || 'Без названия',
+      text: item.text.trim().slice(0, MAX_TEXT_LENGTH),
+      createdAt: sanitizeBackupTimestamp(item.createdAt, now, now),
+      updatedAt: sanitizeBackupTimestamp(item.updatedAt, now, undefined),
+      lastPracticedAt: sanitizeBackupTimestamp(item.lastPracticedAt, now, null),
+      practiceCount: sanitizeBackupCount(item.practiceCount),
+      modifiedAt: now,
+    })
+    existingIds.add(itemId)
+  }
+
+  return { toAdd, skippedCount, limitReached }
+}
 
 export function useLibrary() {
   const [poems, setPoems] = useState(() => {
@@ -138,59 +222,14 @@ export function useLibrary() {
   }
 
   const importLibrary = (jsonString) => {
-    let imported
-    try {
-      imported = JSON.parse(jsonString)
-    } catch {
-      throw new Error('Файл не является корректным JSON')
-    }
-
-    let poemsToImport = []
-
-    if (Array.isArray(imported)) {
-      poemsToImport = imported
-    } else if (imported && typeof imported === 'object' && Array.isArray(imported.poems)) {
-      poemsToImport = imported.poems
-    } else {
-      throw new Error('Некорректный формат: файл должен содержать список стихов')
-    }
-
-    // Compute everything outside the state updater: React may run updaters
-    // lazily or twice (StrictMode), so counters mutated inside them are unreliable.
-    const existingIds = new Set(poems.map(p => p.id))
-    const toAdd = []
-    let skippedCount = 0
-
-    for (const item of poemsToImport) {
-      if (!item || typeof item.text !== 'string' || !item.text.trim()) {
-        continue
-      }
-      // Cloud sync accepts only simple IDs; anything else gets a fresh one
-      const itemId = typeof item.id === 'string' && POEM_ID_RE.test(item.id) ? item.id : uuidv4()
-      if (existingIds.has(itemId)) {
-        skippedCount++
-        continue
-      }
-
-      toAdd.push({
-        id: itemId,
-        title: String(item.title || '').trim().slice(0, MAX_TITLE_LENGTH) || 'Без названия',
-        text: item.text.trim().slice(0, MAX_TEXT_LENGTH),
-        createdAt: item.createdAt || Date.now(),
-        updatedAt: item.updatedAt || undefined,
-        lastPracticedAt: item.lastPracticedAt || null,
-        practiceCount: item.practiceCount || 0,
-        modifiedAt: Date.now(),
-      })
-      existingIds.add(itemId)
-    }
+    const { toAdd, skippedCount, limitReached } = parseLibraryBackup(jsonString, poems)
 
     if (toAdd.length > 0) {
       const addedIds = new Set(toAdd.map(p => p.id))
       setPoems(prev => [...toAdd, ...prev.filter(p => !addedIds.has(p.id))])
     }
 
-    return { importedCount: toAdd.length, skippedCount }
+    return { importedCount: toAdd.length, skippedCount, limitReached }
   }
 
   // Used by cloud sync to apply merged data from the server
@@ -203,6 +242,8 @@ export function useLibrary() {
   const clearLibrary = () => {
     poemsRef.current = []
     writeTombstones({})
+    clearSelectedParts()
+    writeLibraryOwner(null)
     setPoems([])
   }
 

@@ -249,11 +249,11 @@ export default function AccountSection({ account, poemsCount = 0 }) {
     }
   }
 
-  const handleDelete = async () => {
+  const handleDelete = async (wipeDevice) => {
     setBusy(true)
     setActionError(null)
     try {
-      await account.deleteAccount()
+      await account.deleteAccount({ wipeDevice })
       setConfirm(null)
     } catch (err) {
       setActionError(err.message)
@@ -312,13 +312,18 @@ export default function AccountSection({ account, poemsCount = 0 }) {
       {confirm === 'delete' && (
         <div className="flex flex-col gap-2 p-3 rounded-xl border border-red-200 dark:border-red-900/60">
           <p className="text-sm text-zinc-700 dark:text-zinc-300">
-            Аккаунт и облачная копия стихов будут удалены навсегда. На этом устройстве {poemsCount ? 'стихи останутся' : 'ничего не изменится'}.
+            Аккаунт и облачная копия стихов будут удалены навсегда. {poemsCount ? 'Что сделать со стихами на этом устройстве?' : ''}
           </p>
           <ErrorNote text={actionError} />
-          <button type="button" className={clsx(secondaryBtn, "text-red-700 dark:text-red-400")} disabled={busy} onClick={handleDelete}>
+          <button type="button" className={clsx(secondaryBtn, "text-red-700 dark:text-red-400")} disabled={busy} onClick={() => handleDelete(true)}>
             {busy && <Loader2 className="w-4 h-4 animate-spin" />}
-            Удалить аккаунт
+            Удалить аккаунт и убрать стихи с устройства
           </button>
+          {poemsCount > 0 && (
+            <button type="button" className={secondaryBtn} disabled={busy} onClick={() => handleDelete(false)}>
+              Удалить аккаунт, стихи оставить
+            </button>
+          )}
           <button type="button" className={clsx(linkBtn, "self-center py-1")} onClick={() => setConfirm(null)}>
             Отмена
           </button>

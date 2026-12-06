@@ -5,6 +5,8 @@ import clsx from 'clsx'
 import { parseAndFetchPoem } from '../lib/shareParser'
 import { MAX_TITLE_LENGTH, MAX_TEXT_LENGTH } from '../hooks/useLibrary'
 
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024
+
 const preprocessImage = (file) => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -124,6 +126,18 @@ export default function InputView({
     const file = e.target.files?.[0]
     if (!file) return
 
+    if (file.type && !file.type.startsWith('image/')) {
+      setOcrError('Выберите файл изображения.')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+
+    if (file.size > MAX_IMAGE_FILE_BYTES) {
+      setOcrError('Фото слишком большое (максимум 15 МБ).')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      return
+    }
+
     setOcr({ label: 'Готовим фото', progress: 0 })
     setOcrError('')
     let worker = null
@@ -131,6 +145,9 @@ export default function InputView({
       const processedImage = await preprocessImage(file)
       
       worker = await createWorker('rus', 1, {
+        workerPath: '/tesseract/worker.min.js',
+        corePath: '/tesseract',
+        workerBlobURL: false,
         langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
         logger: (m) => {
           const label = OCR_STAGES[m.status]

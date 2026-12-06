@@ -14,9 +14,14 @@ CREATE TABLE IF NOT EXISTS public.catalog_poems (
 );
 
 -- 2. Indexes for instant searching, filtering, and popularity sorting
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX IF NOT EXISTS idx_catalog_poems_author ON public.catalog_poems (author);
 CREATE INDEX IF NOT EXISTS idx_catalog_poems_title ON public.catalog_poems (title);
 CREATE INDEX IF NOT EXISTS idx_catalog_poems_popularity ON public.catalog_poems (popularity DESC);
+CREATE INDEX IF NOT EXISTS idx_catalog_poems_title_trgm ON public.catalog_poems USING gin (title gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_catalog_poems_author_trgm ON public.catalog_poems USING gin (author gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_catalog_poems_text_trgm ON public.catalog_poems USING gin (text gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_catalog_poems_tags_gin ON public.catalog_poems USING gin (tags);
 
 -- NOTE: If your table already exists, run this single migration line in Supabase SQL Editor:
 -- ALTER TABLE public.catalog_poems ADD COLUMN IF NOT EXISTS popularity integer DEFAULT 0;

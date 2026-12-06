@@ -1,6 +1,9 @@
 import LZString from 'lz-string'
 import { fetchSharedPoemFromSupabase } from './supabase'
 
+export const MAX_COMPRESSED_LENGTH = 16000
+export const MAX_DECOMPRESSED_LENGTH = 35000
+
 /**
  * Parses an input string (full URL, query string, or short code)
  * and retrieves the poem data from Supabase or decompresses legacy shares.
@@ -64,33 +67,40 @@ export async function parseAndFetchPoem(input) {
 
   // 4. Decompress from LZString fallback (supports JSON {title, text}, and legacy plain text)
   if (compressedData) {
+    if (compressedData.length > MAX_COMPRESSED_LENGTH) {
+      throw new Error('Ссылка слишком длинная и не может быть открыта')
+    }
+    let decompressed
     try {
-      const decompressed = LZString.decompressFromEncodedURIComponent(compressedData)
-      if (decompressed) {
-        // Try parsing JSON format
-        try {
-          const parsed = JSON.parse(decompressed)
-          if (parsed && typeof parsed.text === 'string') {
-            return {
-              type: 'poem',
-              text: parsed.text,
-              title: parsed.title || '',
-              source: 'compressed',
-            }
-          }
-        } catch {
-          // Backward compatibility: old format was a raw text string
-        }
-
-        return {
-          type: 'poem',
-          text: decompressed,
-          title: '',
-          source: 'compressed',
-        }
-      }
+      decompressed = LZString.decompressFromEncodedURIComponent(compressedData)
     } catch (e) {
       console.warn('Failed to decompress LZString', e)
+    }
+    if (decompressed && decompressed.length > MAX_DECOMPRESSED_LENGTH) {
+      throw new Error('Данные в ссылке превышают допустимый размер')
+    }
+    if (decompressed) {
+      // Try parsing JSON format
+      try {
+        const parsed = JSON.parse(decompressed)
+        if (parsed && typeof parsed.text === 'string') {
+          return {
+            type: 'poem',
+            text: parsed.text.slice(0, 30000),
+            title: String(parsed.title || '').slice(0, 150),
+            source: 'compressed',
+          }
+        }
+      } catch {
+        // Backward compatibility: old format was a raw text string
+      }
+
+      return {
+        type: 'poem',
+        text: decompressed.slice(0, 30000),
+        title: '',
+        source: 'compressed',
+      }
     }
     throw new Error('Не удалось расшифровать данные из ссылки')
   }

@@ -153,7 +153,9 @@ DECLARE
   sess integer := LEAST(GREATEST(COALESCE(p_sessions, 0), 0), 20);
   today date := (now() AT TIME ZONE 'Europe/Moscow')::date;
 BEGIN
-  IF p_device IS NULL OR (secs = 0 AND sess = 0) THEN
+  IF p_device IS NULL
+     OR p_device = '00000000-0000-0000-0000-000000000000'::uuid
+     OR (secs = 0 AND sess = 0) THEN
     RETURN;
   END IF;
   INSERT INTO public.app_usage_daily AS u (device_id, day, seconds, practice_sessions, signed_in)
@@ -245,3 +247,23 @@ $$;
 
 REVOKE ALL ON FUNCTION public.admin_stats() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_stats() TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.cleanup_old_usage(p_keep_days integer DEFAULT 365)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  keep_days integer := LEAST(GREATEST(COALESCE(p_keep_days, 365), 30), 3650);
+  cutoff date := ((now() AT TIME ZONE 'Europe/Moscow')::date - keep_days);
+  n integer;
+BEGIN
+  DELETE FROM public.app_usage_daily
+  WHERE day < cutoff;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.cleanup_old_usage(integer) FROM PUBLIC, anon, authenticated;

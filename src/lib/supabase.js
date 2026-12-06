@@ -2,34 +2,61 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from './supabaseConfig'
 
 export function generateShortId(length = 8) {
   const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-  const values = new Uint8Array(length)
-  crypto.getRandomValues(values)
-  return Array.from(values, (byte) => chars[byte % chars.length]).join('')
+  const limit = 256 - (256 % chars.length) // 248: eliminates modulo bias
+  let result = ''
+  while (result.length < length) {
+    const batch = new Uint8Array((length - result.length) * 2)
+    crypto.getRandomValues(batch)
+    for (const byte of batch) {
+      if (byte < limit) {
+        result += chars[byte % chars.length]
+        if (result.length === length) break
+      }
+    }
+  }
+  return result
 }
 
 /**
- * Saves a shared poem to Supabase and returns its short ID.
+ * Saves a shared poem to Supabase via server-side ID generation RPC (with legacy fallback)
+ * and returns its short ID.
  */
-export async function sharePoemToSupabase(text, title = '') {
+export async function sharePoemToSupabase(text, title = '', accessToken = null) {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     throw new Error('Supabase credentials are not configured')
   }
 
-  const id = generateShortId(8)
+  const cleanTitle = String(title || '').trim().slice(0, 150)
+  const cleanText = normalizePoemText(text).slice(0, 30000)
+  const headers = {
+    'apikey': SUPABASE_ANON_KEY,
+    'Authorization': `Bearer ${accessToken || SUPABASE_ANON_KEY}`,
+    'Content-Type': 'application/json',
+  }
 
+  const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/create_shared_poem`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ p_title: cleanTitle, p_text: cleanText }),
+  })
+
+  if (rpcRes.ok) {
+    const id = await rpcRes.json()
+    if (typeof id === 'string' && id) return id
+    throw new Error('Failed to save poem to Supabase: invalid ID returned')
+  }
+
+  const rpcErrText = await rpcRes.text()
+  if (rpcRes.status !== 404 && !rpcErrText.includes('PGRST202')) {
+    throw new Error(`Failed to save poem to Supabase: ${rpcErrText}`)
+  }
+
+  // Graceful fallback for deployments before schema.sql migration is applied
+  const id = generateShortId(10)
   const res = await fetch(`${SUPABASE_URL}/rest/v1/shared_poems`, {
     method: 'POST',
-    headers: {
-      'apikey': SUPABASE_ANON_KEY,
-      'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
-      'Content-Type': 'application/json',
-      'Prefer': 'return=minimal',
-    },
-    body: JSON.stringify({
-      id,
-      title: title || '',
-      text: normalizePoemText(text),
-    }),
+    headers: { ...headers, 'Prefer': 'return=minimal' },
+    body: JSON.stringify({ id, title: cleanTitle, text: cleanText }),
   })
 
   if (!res.ok) {
@@ -127,6 +154,20 @@ export async function fetchSharedPoemFromSupabase(id) {
   return null
 }
 
+export function sanitizeCatalogSearchWords(query) {
+  const cleanQuery = String(query || '')
+    .slice(0, 100)
+    .replace(/[(),."\\*%_{}]/g, ' ')
+    .trim()
+  if (!cleanQuery) return []
+  return cleanQuery.split(/\s+/).filter((w) => w.length > 0).slice(0, 6)
+}
+
+export function formatPgArrayElement(val) {
+  const escaped = String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return `"${escaped}"`
+}
+
 /**
  * Fetches public poems from the Supabase catalog with server-side pagination, search, and filtering.
  * Returns { poems: Array, totalCount: number }
@@ -143,8 +184,11 @@ export async function fetchCatalogPoems({
     return { poems: [], totalCount: 0 }
   }
 
+  const safePage = Math.max(1, Math.floor(Number(page) || 1))
+  const safePageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 12)))
+
   const executeFetch = async (includePopularity, sortOrder) => {
-    const offset = Math.max(0, (page - 1) * pageSize)
+    const offset = (safePage - 1) * safePageSize
     const params = new URLSearchParams()
     const selectFields = includePopularity
       ? 'id,title,author,text,tags,popularity,created_at'
@@ -152,7 +196,7 @@ export async function fetchCatalogPoems({
 
     params.set('select', selectFields)
     params.set('order', sortOrder)
-    params.set('limit', String(pageSize))
+    params.set('limit', String(safePageSize))
     params.set('offset', String(offset))
 
     // Author filter
@@ -162,26 +206,22 @@ export async function fetchCatalogPoems({
 
     // Tag filter
     if (selectedTag && selectedTag !== 'all') {
-      params.set('tags', `cs.{${selectedTag}}`)
+      params.set('tags', `cs.{${formatPgArrayElement(selectedTag)}}`)
     }
 
-    // Search query across title, author, and text
-    // Split into words so "Пушкин утро" matches author="Пушкин" and title="Зимнее утро"
-    const cleanQuery = (searchQuery || '').replace(/[(),]/g, ' ').trim()
-    if (cleanQuery) {
-      const words = cleanQuery.split(/\s+/).filter(w => w.length > 0)
-      if (words.length > 0) {
-        const andConditions = words.map(w => {
-          const q = `*${w}*`
-          return `or(title.ilike.${q},author.ilike.${q},text.ilike.${q})`
-        })
-        if (andConditions.length === 1) {
-          // Fallback to simple OR if only one word
-          params.set('or', `(title.ilike.*${words[0]}*,author.ilike.*${words[0]}*,text.ilike.*${words[0]}*)`)
-        } else {
-          // PostgREST syntax for nested AND/OR: and=(or(..),or(..))
-          params.set('and', `(${andConditions.join(',')})`)
-        }
+    // Search query across title, author, and text (capped to prevent PostgREST syntax breaks / heavy scans)
+    const words = sanitizeCatalogSearchWords(searchQuery)
+    if (words.length > 0) {
+      const andConditions = words.map(w => {
+        const q = `*${w}*`
+        return `or(title.ilike.${q},author.ilike.${q},text.ilike.${q})`
+      })
+      if (andConditions.length === 1) {
+        // Fallback to simple OR if only one word
+        params.set('or', `(title.ilike.*${words[0]}*,author.ilike.*${words[0]}*,text.ilike.*${words[0]}*)`)
+      } else {
+        // PostgREST syntax for nested AND/OR: and=(or(..),or(..))
+        params.set('and', `(${andConditions.join(',')})`)
       }
     }
 

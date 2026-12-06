@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fetchCatalogPoems, fetchCatalogMetadata, normalizePoemText } from '../supabase'
+import {
+  fetchCatalogPoems,
+  fetchCatalogMetadata,
+  normalizePoemText,
+  sanitizeCatalogSearchWords,
+  formatPgArrayElement,
+  generateShortId,
+  sharePoemToSupabase,
+} from '../supabase'
 import { 
   getCachedCatalogPage, 
   setCachedCatalogPage, 
@@ -262,5 +270,52 @@ describe('catalogCache', () => {
     clearCatalogCache()
     expect(getCachedCatalogPage(key)).toBeNull()
     expect(getCachedCatalogMetadata()).toBeNull()
+  })
+})
+
+describe('catalog search & share hardening', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('sanitizes PostgREST special chars and caps word count & length', () => {
+    expect(sanitizeCatalogSearchWords('  "Пушкин" (утро), *зима*%\\_{}  ')).toEqual(['Пушкин', 'утро', 'зима'])
+    expect(sanitizeCatalogSearchWords('а б в г д е ж з')).toEqual(['а', 'б', 'в', 'г', 'д', 'е'])
+    const longWords = sanitizeCatalogSearchWords('слово '.repeat(30))
+    expect(longWords.length).toBeLessThanOrEqual(6)
+  })
+
+  it('escapes PostgreSQL array literal elements safely', () => {
+    expect(formatPgArrayElement('зима')).toBe('"зима"')
+    expect(formatPgArrayElement('a"b\\c,d{e}')).toBe('"a\\"b\\\\c,d{e}"')
+  })
+
+  it('generates unbiased alphanumeric short IDs of requested length', () => {
+    const id = generateShortId(10)
+    expect(id).toMatch(/^[a-zA-Z0-9]{10}$/)
+  })
+
+  it('creates shared poem via RPC and falls back to table insert when RPC is missing', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => 'SrvId12345',
+    })
+    const rpcId = await sharePoemToSupabase('Текст стиха', 'Заголовок', 'user-jwt')
+    expect(rpcId).toBe('SrvId12345')
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/rest/v1/rpc/create_shared_poem'),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer user-jwt',
+        }),
+      })
+    )
+
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'PGRST202' })
+      .mockResolvedValueOnce({ ok: true })
+    const fallbackId = await sharePoemToSupabase('Текст стиха', 'Заголовок')
+    expect(fallbackId).toMatch(/^[a-zA-Z0-9]{10}$/)
+    expect(globalThis.fetch.mock.calls[1][0]).toContain('/rest/v1/shared_poems')
   })
 })
